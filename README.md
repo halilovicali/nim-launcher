@@ -4,7 +4,7 @@
 
 <h1 align="center">nim</h1>
 
-`nim` is a private, text-first Android launcher built for a deliberately minimalistic Android experience. It keeps the home screen calm while offering extensive customization when you want it.
+`nim` is a private, text-first Android launcher built for a deliberately minimalistic Android experience.
 
 ## Features
 
