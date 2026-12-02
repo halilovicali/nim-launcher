@@ -19,4 +19,5 @@ internal enum class ClockPosition(
 internal data class ClockOptions(
     val position: ClockPosition,
     val use24HourTime: Boolean,
+    val sizeLevel: Int,
 )

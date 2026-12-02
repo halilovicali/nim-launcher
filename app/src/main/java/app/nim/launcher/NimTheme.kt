@@ -24,6 +24,8 @@ internal enum class ThemePreference(val label: String) {
     Dark("Dark"),
 }
 
+internal val NimOrange = Color(0xFFFF5A36)
+
 private val darkColors = darkColorScheme(
     primary = Color(0xFFE7E7E7),
     onPrimary = Color.Black,
@@ -93,7 +95,7 @@ internal fun wallpaperTextColor(dimLevel: Int): Color {
             manager.removeOnColorsChangedListener(listener)
         }
     }
-    val base = wallpaperColor ?: return Color.White
+    val base = wallpaperColor ?: Color.Black
     val dimmed = Color.Black.copy(alpha = dimLevel / 10f).compositeOver(base)
     return if (dimmed.luminance() > 0.179f) Color.Black else Color.White
 }

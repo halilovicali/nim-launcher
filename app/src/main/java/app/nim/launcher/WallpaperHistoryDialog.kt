@@ -53,7 +53,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 @Composable
-internal fun WallpaperHistoryDialog(onClose: () -> Unit) {
+internal fun WallpaperHistoryDialog(
+    setName: String,
+    onWallpaperApplied: suspend (File) -> Unit,
+    onClose: () -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { RecentWallpapers(context) }
     val displayScale = remember(context) { systemWallpaperScale(context.resources) }
@@ -67,16 +71,15 @@ internal fun WallpaperHistoryDialog(onClose: () -> Unit) {
         photos = withContext(Dispatchers.IO) { store.list() }
     }
 
-    fun update(failure: String, closeAfter: Boolean, action: () -> Unit) {
+    fun update(failure: String, closeAfter: Boolean, action: () -> File?) {
         if (busy) return
         busy = true
         error = null
         scope.launch {
             try {
-                photos = withContext(Dispatchers.IO) {
-                    action()
-                    store.list()
-                }
+                val applied = withContext(Dispatchers.IO) { action() }
+                if (applied != null) onWallpaperApplied(applied)
+                photos = withContext(Dispatchers.IO) { store.list() }
                 if (closeAfter) onClose()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -123,7 +126,7 @@ internal fun WallpaperHistoryDialog(onClose: () -> Unit) {
     }
 
     NimDialog(
-        title = "recent wallpapers",
+        title = "$setName / choose wallpaper",
         onDismissRequest = { if (!busy) onClose() },
         actions = {
             TextButton(onClick = onClose, enabled = !busy) { Text("Close") }
@@ -150,10 +153,16 @@ internal fun WallpaperHistoryDialog(onClose: () -> Unit) {
                         enabled = !busy,
                         position = index + 1,
                         onClick = {
-                            update("Couldn’t set this wallpaper.", closeAfter = true) { store.apply(photo) }
+                            update("Couldn’t set this wallpaper.", closeAfter = true) {
+                                store.apply(photo)
+                                photo
+                            }
                         },
                         onRemove = {
-                            update("Couldn’t remove this wallpaper.", closeAfter = false) { store.remove(photo) }
+                            update("Couldn’t remove this wallpaper.", closeAfter = false) {
+                                store.remove(photo)
+                                null
+                            }
                         },
                     )
                 }

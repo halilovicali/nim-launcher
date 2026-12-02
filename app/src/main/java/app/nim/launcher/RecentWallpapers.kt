@@ -20,7 +20,7 @@ internal class RecentWallpapers(private val context: Context) {
 
     fun loadPhoto(uri: Uri): Bitmap = decode(ImageDecoder.createSource(context.contentResolver, uri), 3200)
 
-    fun addAndApply(source: Bitmap, crop: Rect) {
+    fun addAndApply(source: Bitmap, crop: Rect): File {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot store wallpaper")
         val temporary = File.createTempFile("wallpaper_", ".tmp", directory)
         val photo = File(directory, "${temporary.nameWithoutExtension}.jpg")
@@ -40,6 +40,7 @@ internal class RecentWallpapers(private val context: Context) {
             apply(photo)
             applied = true
             list().drop(12).forEach { it.delete() }
+            return photo
         } finally {
             temporary.delete()
             if (!applied) photo.delete()

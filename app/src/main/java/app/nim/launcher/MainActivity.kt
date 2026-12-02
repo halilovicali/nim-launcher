@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.drawable.ColorDrawable
 import android.graphics.Typeface
 import android.os.Bundle
-import android.net.Uri
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -17,7 +16,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -25,6 +27,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -40,8 +43,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -66,18 +71,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
@@ -86,9 +97,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -97,6 +109,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -107,12 +120,15 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -121,11 +137,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
@@ -136,7 +156,6 @@ class MainActivity : ComponentActivity() {
     private var apps by mutableStateOf<List<AppEntry>>(emptyList())
     private var holdsHomeRole by mutableStateOf(false)
     private var isForeground by mutableStateOf(false)
-    private var weatherLocationGranted by mutableStateOf(false)
     private var themePreference by mutableStateOf(ThemePreference.System)
     private var flashlight: FlashlightToggle? = null
 
@@ -144,11 +163,6 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult(),
     ) {
         updateHomeRoleState()
-    }
-    private val weatherLocationRequest = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        weatherLocationGranted = granted
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -173,8 +187,6 @@ class MainActivity : ComponentActivity() {
                     },
                     holdsHomeRole = holdsHomeRole,
                     isForeground = isForeground,
-                    weatherLocationGranted = weatherLocationGranted,
-                    onRequestWeatherLocation = ::requestWeatherLocation,
                     onRequestHomeRole = ::requestHomeRole,
                     onWindowAppearanceChange = ::setWindowAppearance,
                     onRenameApp = ::renameApp,
@@ -192,7 +204,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
-        weatherLocationGranted = hasWeatherLocationPermission(this)
         apps = AppCatalog.load(this).map { it.copy(customName = preferences.customName(it.key)) }
         updateHomeRoleState()
     }
@@ -245,17 +256,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestWeatherLocation() {
-        if (hasWeatherLocationPermission(this)) {
-            weatherLocationGranted = true
-        } else if (preferences.weatherLocationAsked && !shouldShowRequestPermissionRationale(weatherLocationPermission)) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-        } else {
-            preferences.weatherLocationAsked = true
-            weatherLocationRequest.launch(weatherLocationPermission)
-        }
-    }
-
     private fun updateHomeRoleState() {
         val roleManager = getSystemService(RoleManager::class.java)
         holdsHomeRole = roleManager.isRoleAvailable(RoleManager.ROLE_HOME) &&
@@ -274,8 +274,6 @@ private fun NimApp(
     onThemeChange: (ThemePreference) -> Unit,
     holdsHomeRole: Boolean,
     isForeground: Boolean,
-    weatherLocationGranted: Boolean,
-    onRequestWeatherLocation: () -> Unit,
     onRequestHomeRole: () -> Unit,
     onWindowAppearanceChange: (Boolean, Color, Boolean) -> Unit,
     onRenameApp: (AppEntry, String?) -> Unit,
@@ -292,27 +290,102 @@ private fun NimApp(
     var screen by rememberSaveable { mutableStateOf(NimScreen.Home) }
     var searchOpen by remember { mutableStateOf(false) }
     var wallpapersOpen by rememberSaveable { mutableStateOf(false) }
+    var setsOpen by rememberSaveable { mutableStateOf(false) }
+    var scrollSettingsToSets by rememberSaveable { mutableStateOf(false) }
+    var appSets by remember { mutableStateOf(preferences.appSets()) }
+    var activeSetId by remember {
+        mutableStateOf(preferences.activeAppSetId.takeIf { id -> appSets.any { it.id == id } } ?: DEFAULT_APP_SET_ID)
+    }
+    val activeSet = appSets.firstOrNull { it.id == activeSetId } ?: appSets.first()
+    val scope = rememberCoroutineScope()
+    val setWallpapers = remember(context) { AppSetWallpapers(context.applicationContext) }
+    val wallpaperStore = remember(context) { RecentWallpapers(context.applicationContext) }
+    LaunchedEffect(setWallpapers, wallpaperStore) {
+        withContext(Dispatchers.IO) {
+            val defaultSet = AppSet(DEFAULT_APP_SET_ID, "Default", false)
+            if (setWallpapers.resolve(defaultSet) == null) {
+                wallpaperStore.list().firstOrNull()?.let { setWallpapers.save(DEFAULT_APP_SET_ID, it) }
+            }
+        }
+    }
     val legacyFavorites = remember { preferences.favoriteKeys() }
-    var savedHomeOrder by remember { mutableStateOf(preferences.homeAppOrder()) }
+    var savedHomeOrder by remember(activeSetId) { mutableStateOf(preferences.homeAppOrder(activeSetId)) }
     val appsByKey = remember(apps) { apps.associateBy(AppEntry::key) }
     val homeOrder = remember(apps, savedHomeOrder) {
-        savedHomeOrder ?: apps.map(AppEntry::key).filter { it in legacyFavorites } +
-            legacyFavorites.filterNot { it in appsByKey }
+        savedHomeOrder ?: if (activeSet.isDefault) {
+            apps.map(AppEntry::key).filter { it in legacyFavorites } + legacyFavorites.filterNot { it in appsByKey }
+        } else {
+            emptyList()
+        }
     }
     val shownApps = remember(homeOrder, appsByKey) { homeOrder.mapNotNull(appsByKey::get) }
 
     fun saveHomeOrder(order: List<String>) {
         savedHomeOrder = order
-        preferences.setHomeAppOrder(order)
+        preferences.setHomeAppOrder(activeSetId, order)
+    }
+
+    fun selectSet(id: String) {
+        val set = appSets.firstOrNull { it.id == id } ?: return
+        if (id == activeSetId) return
+        activeSetId = id
+        preferences.activeAppSetId = id
+        scope.launch {
+            val wallpaper = withContext(Dispatchers.IO) { setWallpapers.resolve(set) }
+            if (wallpaper != null) {
+                runCatching { withContext(Dispatchers.IO) { wallpaperStore.apply(wallpaper) } }
+                    .onFailure { Toast.makeText(context, "Couldn’t switch wallpaper", Toast.LENGTH_SHORT).show() }
+            }
+        }
+    }
+
+    fun createSet(name: String) {
+        val set = preferences.newAppSet(name)
+        preferences.setHomeAppOrder(set.id, homeOrder)
+        appSets = appSets + set
+        preferences.setAppSets(appSets)
+        selectSet(set.id)
+    }
+
+    fun cycleSet(offset: Int) {
+        if (appSets.size < 2) return
+        val current = appSets.indexOfFirst { it.id == activeSetId }.coerceAtLeast(0)
+        val next = (current + offset).mod(appSets.size)
+        selectSet(appSets[next].id)
+    }
+
+    fun setUseDefaultWallpaper(set: AppSet, useDefault: Boolean) {
+        appSets = appSets.map {
+            if (it.id == set.id) it.copy(usesDefaultWallpaper = useDefault) else it
+        }
+        preferences.setAppSets(appSets)
+        if (activeSetId == set.id) {
+            scope.launch {
+                val updatedSet = appSets.first { it.id == set.id }
+                val wallpaper = withContext(Dispatchers.IO) { setWallpapers.resolve(updatedSet) }
+                if (wallpaper != null) {
+                    runCatching { withContext(Dispatchers.IO) { wallpaperStore.apply(wallpaper) } }
+                }
+            }
+        }
+    }
+
+    val previewAppsBySet = remember(appSets, apps, activeSetId, homeOrder) {
+        appSets.associate { set ->
+            val order = when {
+                set.id == activeSetId -> homeOrder
+                preferences.homeAppOrder(set.id) != null -> preferences.homeAppOrder(set.id).orEmpty()
+                set.isDefault -> apps.map(AppEntry::key).filter { it in legacyFavorites }
+                else -> emptyList()
+            }
+            set.id to order.mapNotNull(appsByKey::get)
+        }
     }
     var swipeKeys by remember { mutableStateOf(HomeSwipe.entries.associateWith(preferences::swipeTargetKey)) }
     val swipeTargets = remember(apps, swipeKeys) {
         swipeKeys.mapNotNull { (swipe, key) ->
-            val target = when (key) {
-                SwipeTarget.Flashlight.key -> SwipeTarget.Flashlight
-                null -> null
-                else -> apps.firstOrNull { it.key == key }?.let { SwipeTarget.App(it) }
-            }
+            val target = SwipeTarget.actions.firstOrNull { it.key == key }
+                ?: apps.firstOrNull { it.key == key }?.let { SwipeTarget.App(it) }
             target?.let { swipe to it }
         }.toMap()
     }
@@ -320,29 +393,44 @@ private fun NimApp(
     var wallpaperDimLevel by remember { mutableStateOf(preferences.wallpaperDimLevel) }
     var clockOptions by remember { mutableStateOf(preferences.clockOptions) }
     var homeAppSpacing by remember { mutableStateOf(preferences.homeAppSpacing) }
+    var homeListTopOffsetLevel by remember { mutableStateOf(preferences.homeListTopOffsetLevel) }
     var homeAppMonospace by remember { mutableStateOf(preferences.homeAppMonospace) }
+    var homeAppRightAligned by remember { mutableStateOf(preferences.homeAppRightAligned) }
+    var showNotificationCounts by remember { mutableStateOf(preferences.showNotificationCounts) }
+    val notificationCounts by NimNotificationListenerService.counts.collectAsState()
+    val notificationAccessGranted = remember(isForeground) {
+        NimNotificationListenerService.hasAccess(context)
+    }
+    var homeFontWeightLevel by remember { mutableStateOf(preferences.homeFontWeightLevel) }
+    var homeTextStrokeLevel by remember { mutableStateOf(preferences.homeTextStrokeLevel) }
     var weatherCity by remember { mutableStateOf(preferences.weatherCity) }
-    var weatherUsesLocation by remember { mutableStateOf(preferences.weatherUsesLocation) }
     val weatherSource = when {
         !weatherEnabled -> null
-        weatherUsesLocation -> WeatherSource.CurrentLocation
         weatherCity.isNotBlank() -> WeatherSource.City(weatherCity.trim())
         else -> null
+    }
+
+    fun requestNotificationAccess() {
+        runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            .onFailure {
+                Toast.makeText(context, "Notification access settings unavailable", Toast.LENGTH_SHORT).show()
+            }
     }
 
     val showWallpaper = screen == NimScreen.Home && !searchOpen
     val windowBackground = if (showWallpaper) Color.Transparent else MaterialTheme.colorScheme.background
     val homeTextColor = wallpaperTextColor(wallpaperDimLevel)
     val darkSystemIcons = if (showWallpaper) homeTextColor == Color.Black else !isDark
-    LaunchedEffect(showWallpaper, windowBackground, darkSystemIcons) {
+    SideEffect {
         onWindowAppearanceChange(showWallpaper, windowBackground, darkSystemIcons)
     }
 
-    val weatherState = rememberWeather(preferences, weatherSource, showWallpaper && isForeground, weatherLocationGranted)
+    val weatherState = rememberWeather(preferences, weatherSource, showWallpaper && isForeground)
 
     BackHandler {
         when {
             searchOpen -> searchOpen = false
+            setsOpen -> setsOpen = false
             screen == NimScreen.Settings -> screen = NimScreen.Home
         }
     }
@@ -364,6 +452,26 @@ private fun NimApp(
 
             screen == NimScreen.Settings -> SettingsScreen(
                 apps = apps,
+                appSets = appSets,
+                activeSet = activeSet,
+                onSelectSet = ::selectSet,
+                onCreateSet = ::createSet,
+                onRenameSet = { set, name ->
+                    appSets = appSets.map { if (it.id == set.id) it.copy(name = name.trim()) else it }
+                    preferences.setAppSets(appSets)
+                },
+                onDeleteSet = { set ->
+                    if (!set.isDefault) {
+                        if (activeSetId == set.id) selectSet(DEFAULT_APP_SET_ID)
+                        appSets = appSets.filterNot { it.id == set.id }
+                        preferences.setAppSets(appSets)
+                        preferences.removeAppSetData(set.id)
+                        scope.launch(Dispatchers.IO) { setWallpapers.delete(set.id) }
+                    }
+                },
+                onUseDefaultWallpaperChange = ::setUseDefaultWallpaper,
+                scrollToSets = scrollSettingsToSets,
+                onScrollToSetsHandled = { scrollSettingsToSets = false },
                 themePreference = themePreference,
                 onThemeChange = onThemeChange,
                 clockOptions = clockOptions,
@@ -376,12 +484,40 @@ private fun NimApp(
                     homeAppMonospace = enabled
                     preferences.homeAppMonospace = enabled
                 },
+                homeAppRightAligned = homeAppRightAligned,
+                onHomeAppRightAlignedChange = { rightAligned ->
+                    homeAppRightAligned = rightAligned
+                    preferences.homeAppRightAligned = rightAligned
+                },
+                showNotificationCounts = showNotificationCounts,
+                notificationAccessGranted = notificationAccessGranted,
+                onShowNotificationCountsChange = { enabled ->
+                    showNotificationCounts = enabled
+                    preferences.showNotificationCounts = enabled
+                    if (enabled && !notificationAccessGranted) requestNotificationAccess()
+                },
+                onRequestNotificationAccess = ::requestNotificationAccess,
+                homeFontWeightLevel = homeFontWeightLevel,
+                onHomeFontWeightLevelChange = { level ->
+                    homeFontWeightLevel = level
+                    preferences.homeFontWeightLevel = level
+                },
+                homeTextStrokeLevel = homeTextStrokeLevel,
+                onHomeTextStrokeLevelChange = { level ->
+                    homeTextStrokeLevel = level
+                    preferences.homeTextStrokeLevel = level
+                },
                 homeAppSpacing = homeAppSpacing,
                 onHomeAppSpacingChange = { spacing ->
                     if (homeAppSpacing != spacing) {
                         homeAppSpacing = spacing
                         preferences.homeAppSpacing = spacing
                     }
+                },
+                homeListTopOffsetLevel = homeListTopOffsetLevel,
+                onHomeListTopOffsetLevelChange = { level ->
+                    homeListTopOffsetLevel = level
+                    preferences.homeListTopOffsetLevel = level
                 },
                 wallpaperDimLevel = wallpaperDimLevel,
                 onWallpaperDimLevelChange = { level ->
@@ -399,14 +535,6 @@ private fun NimApp(
                 },
                 weatherEnabled = weatherEnabled,
                 weatherCity = weatherCity,
-                weatherUsesLocation = weatherUsesLocation,
-                weatherLocationGranted = weatherLocationGranted,
-                onRequestWeatherLocation = onRequestWeatherLocation,
-                onWeatherUsesLocationChange = { useLocation ->
-                    weatherUsesLocation = useLocation
-                    preferences.weatherUsesLocation = useLocation
-                    if (useLocation && !weatherLocationGranted) onRequestWeatherLocation()
-                },
                 holdsHomeRole = holdsHomeRole,
                 onBack = { screen = NimScreen.Home },
                 onWeatherEnabledChange = { enabled ->
@@ -429,42 +557,173 @@ private fun NimApp(
             else -> {
                 CompositionLocalProvider(
                     LocalViewConfiguration provides wallpaperViewConfiguration,
+                    LocalHomeFontWeight provides homeFontWeightSteps[homeFontWeightLevel].second,
+                    LocalHomeTextStrokeWidth provides homeTextStrokeWidths[homeTextStrokeLevel],
+                    LocalHomeTextStrokeColor provides if (homeTextColor == Color.Black) Color.White else Color.Black,
                     LocalTextStyle provides LocalTextStyle.current.copy(
                         color = homeTextColor,
-                        shadow = Shadow(
-                            color = if (homeTextColor == Color.Black) Color.White else Color.Black,
-                            blurRadius = 6f,
-                        ),
+                        shadow = null,
                     ),
                 ) {
                     HomeScreen(
                         favoriteApps = shownApps,
                         useMonospace = homeAppMonospace,
+                        rightAligned = homeAppRightAligned,
+                        showNotificationCounts = showNotificationCounts && notificationAccessGranted,
+                        notificationCounts = notificationCounts,
                         homeAppSpacing = homeAppSpacing,
+                        homeListTopOffsetLevel = homeListTopOffsetLevel,
                         wallpaperDimLevel = wallpaperDimLevel,
                         clockOptions = clockOptions,
                         clockViewConfiguration = systemViewConfiguration,
                         swipeTargets = swipeTargets,
                         weatherEnabled = weatherEnabled,
                         weatherState = weatherState,
-                        showWeatherHint = weatherEnabled && !weatherUsesLocation && weatherCity.isBlank(),
+                        showWeatherHint = weatherEnabled && weatherCity.isBlank(),
                         onOpenSettings = { screen = NimScreen.Settings },
+                        onOpenSetOverview = { setsOpen = true },
                         onOpenWallpapers = { wallpapersOpen = true },
-                        onOpenSearch = { searchOpen = true },
                         onLaunch = { AppCatalog.launch(context, it) },
                         onSwipeTarget = { target ->
                             when (target) {
                                 is SwipeTarget.App -> AppCatalog.launch(context, target.entry)
+                                SwipeTarget.OpenSearch -> searchOpen = true
                                 SwipeTarget.Flashlight -> onToggleFlashlight()
+                                SwipeTarget.OpenSetSwitcher -> setsOpen = true
+                                SwipeTarget.NextSet -> cycleSet(1)
+                                SwipeTarget.PreviousSet -> cycleSet(-1)
+                                is SwipeTarget.SystemAction -> runCatching {
+                                    context.startActivity(Intent(target.intentAction))
+                                }.onFailure {
+                                    Toast.makeText(context, "Action unavailable", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                     )
                 }
                 if (wallpapersOpen) {
-                    WallpaperHistoryDialog(onClose = { wallpapersOpen = false })
+                    WallpaperHistoryDialog(
+                        setName = activeSet.name.lowercase(),
+                        onWallpaperApplied = { photo ->
+                            withContext(Dispatchers.IO) { setWallpapers.save(activeSet.id, photo) }
+                            if (!activeSet.isDefault && activeSet.usesDefaultWallpaper) {
+                                appSets = appSets.map {
+                                    if (it.id == activeSet.id) it.copy(usesDefaultWallpaper = false) else it
+                                }
+                                preferences.setAppSets(appSets)
+                            }
+                        },
+                        onClose = { wallpapersOpen = false },
+                    )
+                }
+                if (setsOpen) {
+                    AppSetOverviewDialog(
+                        sets = appSets,
+                        selected = activeSet,
+                        appsBySet = previewAppsBySet,
+                        wallpapers = setWallpapers,
+                        onSelect = {
+                            selectSet(it.id)
+                        },
+                        onWallpaper = {
+                            setsOpen = false
+                            wallpapersOpen = true
+                        },
+                        onManage = {
+                            setsOpen = false
+                            scrollSettingsToSets = true
+                            screen = NimScreen.Settings
+                        },
+                        onUseDefaultWallpaperChange = ::setUseDefaultWallpaper,
+                        onCreateSet = ::createSet,
+                        onClose = { setsOpen = false },
+                    )
                 }
             }
         }
+    }
+}
+
+private val homeFontWeightSteps = listOf(
+    "Regular" to FontWeight.Normal,
+    "Medium" to FontWeight.Medium,
+    "Semi-bold" to FontWeight.SemiBold,
+    "Bold" to FontWeight.Bold,
+    "Extra-bold" to FontWeight.ExtraBold,
+    "Black" to FontWeight.Black,
+)
+private val clockSizeSteps = listOf(58, 67, 74, 82, 91, 101)
+private val homeTextStrokeWidths = listOf(0f, 0.5f, 1f, 1.5f, 2f, 2.5f, 3f)
+private val homeTextStrokeLabels = listOf("Off", "Very thin", "Thin", "Medium", "Strong", "Heavy", "Maximum")
+private val LocalHomeFontWeight = staticCompositionLocalOf { FontWeight.Normal }
+private val LocalHomeTextStrokeWidth = staticCompositionLocalOf { 0f }
+private val LocalHomeTextStrokeColor = staticCompositionLocalOf { Color.Black }
+
+@Composable
+private fun HomeText(
+    text: String,
+    modifier: Modifier = Modifier,
+    fontFamily: FontFamily? = null,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    textAlign: TextAlign = TextAlign.Start,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) = HomeText(
+    text = AnnotatedString(text),
+    modifier = modifier,
+    fontFamily = fontFamily,
+    fontSize = fontSize,
+    letterSpacing = letterSpacing,
+    textAlign = textAlign,
+    maxLines = maxLines,
+    overflow = overflow,
+)
+
+@Composable
+private fun HomeText(
+    text: AnnotatedString,
+    modifier: Modifier = Modifier,
+    fontFamily: FontFamily? = null,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    textAlign: TextAlign = TextAlign.Start,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+) {
+    val strokeWidth = with(LocalDensity.current) { LocalHomeTextStrokeWidth.current.dp.toPx() }
+    val style = LocalTextStyle.current.merge(
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = fontSize,
+            fontWeight = LocalHomeFontWeight.current,
+            letterSpacing = letterSpacing,
+        ),
+    )
+    Box(
+        modifier = modifier,
+        contentAlignment = if (textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        if (strokeWidth > 0f) {
+            Text(
+                text = text,
+                modifier = Modifier.clearAndSetSemantics { },
+                style = style.copy(
+                    color = LocalHomeTextStrokeColor.current,
+                    drawStyle = Stroke(width = strokeWidth),
+                ),
+                textAlign = textAlign,
+                maxLines = maxLines,
+                overflow = overflow,
+            )
+        }
+        Text(
+            text = text,
+            style = style,
+            textAlign = textAlign,
+            maxLines = maxLines,
+            overflow = overflow,
+        )
     }
 }
 
@@ -473,7 +732,11 @@ private fun NimApp(
 private fun HomeScreen(
     favoriteApps: List<AppEntry>,
     useMonospace: Boolean,
+    rightAligned: Boolean,
+    showNotificationCounts: Boolean,
+    notificationCounts: Map<String, Int>,
     homeAppSpacing: Int,
+    homeListTopOffsetLevel: Int,
     wallpaperDimLevel: Int,
     clockOptions: ClockOptions,
     clockViewConfiguration: ViewConfiguration,
@@ -482,19 +745,19 @@ private fun HomeScreen(
     weatherState: WeatherState,
     showWeatherHint: Boolean,
     onOpenSettings: () -> Unit,
+    onOpenSetOverview: () -> Unit,
     onOpenWallpapers: () -> Unit,
-    onOpenSearch: () -> Unit,
     onLaunch: (AppEntry) -> Unit,
     onSwipeTarget: (SwipeTarget) -> Unit,
 ) {
     val widgetFont = if (useMonospace) FontFamily.Monospace else null
     val appFont = widgetFont ?: condensedSansFont
-    val openSearch by rememberUpdatedState(onOpenSearch)
     val openWallpapers by rememberUpdatedState(onOpenWallpapers)
     val performSwipeTarget by rememberUpdatedState(onSwipeTarget)
     val hasFavorites = favoriteApps.isNotEmpty()
     var homeOrigin by remember { mutableStateOf(Offset.Zero) }
     var appListBounds by remember { mutableStateOf(Rect.Zero) }
+    var clockBounds by remember { mutableStateOf(Rect.Zero) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -528,52 +791,71 @@ private fun HomeScreen(
                             val distance = if (horizontal) offset.x else offset.y
                             if (abs(distance) <= viewConfiguration.touchSlop) continue
                             if (!horizontal && startedInList) break
-                            val opensSearch = !horizontal && distance < 0
                             val target = when {
                                 horizontal && distance > 0 -> swipeTargets[HomeSwipe.Left]
                                 horizontal -> swipeTargets[HomeSwipe.Right]
                                 distance > 0 -> swipeTargets[HomeSwipe.Top]
-                                else -> null
+                                else -> swipeTargets[HomeSwipe.Bottom]
                             }
-                            if (!opensSearch && target == null) break
+                            if (target == null) break
                             if (abs(distance) < swipeDistance) continue
-                            action = if (target != null) ({ performSwipeTarget(target) }) else ({ openSearch() })
+                            action = { performSwipeTarget(target) }
                         }
                         change.consume()
                     }
                 }
             }
-            .pointerInput(Unit) {
-                detectTapGestures(onLongPress = { openWallpapers() })
+            .pointerInput(hasFavorites, appListBounds, clockBounds) {
+                detectTapGestures(onLongPress = { position ->
+                    val rootPosition = homeOrigin + position
+                    val inAppList = hasFavorites && appListBounds.contains(rootPosition)
+                    if (!inAppList && !clockBounds.contains(rootPosition)) onOpenSetOverview()
+                })
             }
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 28.dp, vertical = 20.dp),
     ) {
-        val clock: @Composable () -> Unit = {
-            CompositionLocalProvider(LocalViewConfiguration provides clockViewConfiguration) {
-                Clock(
-                    fontFamily = widgetFont,
-                    use24HourTime = clockOptions.use24HourTime,
-                    onLongPress = onOpenSettings,
-                    modifier = Modifier.align(clockOptions.position.alignment),
-                )
+        val widgetTextAlign = when (clockOptions.position) {
+            ClockPosition.TopLeft, ClockPosition.BottomLeft -> TextAlign.Start
+            ClockPosition.TopCenter, ClockPosition.BottomCenter -> TextAlign.Center
+            ClockPosition.TopRight, ClockPosition.BottomRight -> TextAlign.End
+        }
+        val clockAndWeather: @Composable () -> Unit = {
+            Column(
+                modifier = Modifier.align(clockOptions.position.alignment),
+                horizontalAlignment = clockOptions.position.alignment,
+            ) {
+                CompositionLocalProvider(LocalViewConfiguration provides clockViewConfiguration) {
+                    Clock(
+                        fontFamily = widgetFont,
+                        use24HourTime = clockOptions.use24HourTime,
+                        fontSize = clockSizeSteps[clockOptions.sizeLevel].sp,
+                        onLongPress = onOpenSettings,
+                        modifier = Modifier.onGloballyPositioned { clockBounds = it.boundsInRoot() },
+                    )
+                }
+                if (weatherEnabled) {
+                    Spacer(Modifier.height(8.dp))
+                    WeatherLine(
+                        state = weatherState,
+                        showCityHint = showWeatherHint,
+                        fontFamily = widgetFont,
+                        textAlign = widgetTextAlign,
+                    )
+                }
             }
         }
         if (!clockOptions.position.atBottom) {
-            clock()
-        }
-        if (weatherEnabled) {
-            if (!clockOptions.position.atBottom) Spacer(Modifier.height(8.dp))
-            WeatherLine(state = weatherState, showCityHint = showWeatherHint, fontFamily = widgetFont)
-            Spacer(Modifier.height(38.dp))
-        } else if (!clockOptions.position.atBottom) {
-            Spacer(Modifier.height(14.dp))
+            clockAndWeather()
+            Spacer(Modifier.height((8 + homeListTopOffsetSteps[homeListTopOffsetLevel]).dp))
+        } else if (homeListTopOffsetLevel > 0) {
+            Spacer(Modifier.height(homeListTopOffsetSteps[homeListTopOffsetLevel].dp))
         }
 
         if (favoriteApps.isEmpty()) {
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                Text(
-                    text = "Long-press the time to choose apps",
+                HomeText(
+                    text = "Long-press the clock to choose apps",
                     fontSize = 15.sp,
                 )
             }
@@ -607,8 +889,11 @@ private fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(homeAppSpacing.dp),
                 ) {
                     items(favoriteApps, key = AppEntry::key) { app ->
-                        Text(
-                            text = app.displayName,
+                        HomeText(
+                            text = notificationCounts[app.packageName]
+                                ?.takeIf { showNotificationCounts && it > 0 }
+                                ?.let { count -> "${app.displayName} ($count)" }
+                                ?: app.displayName,
                             fontFamily = appFont,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -619,6 +904,7 @@ private fun HomeScreen(
                                 )
                                 .padding(vertical = 13.dp),
                             fontSize = 22.sp,
+                            textAlign = if (rightAligned) TextAlign.End else TextAlign.Start,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -628,14 +914,8 @@ private fun HomeScreen(
         }
 
         if (clockOptions.position.atBottom) {
-            clock()
-            Spacer(Modifier.height(8.dp))
+            clockAndWeather()
         }
-        Text(
-            text = "swipe up to search",
-            fontSize = 12.sp,
-            modifier = Modifier.align(Alignment.CenterHorizontally),
-        )
     }
 }
 
@@ -651,13 +931,14 @@ private fun sideSwipeExclusion(fromLeft: Boolean): Modifier {
     }
 }
 
-private const val homeGestureHeightFraction = 0.9f
+private const val homeGestureHeightFraction = 0.97f
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Clock(
     fontFamily: FontFamily?,
     use24HourTime: Boolean,
+    fontSize: TextUnit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -682,19 +963,23 @@ private fun Clock(
             }
         }
     }
-    Text(
+    HomeText(
         text = time,
         fontFamily = fontFamily,
         modifier = modifier.combinedClickable(onClick = {}, onLongClick = onLongPress),
-        fontSize = 68.sp,
-        fontWeight = FontWeight.Light,
+        fontSize = fontSize,
         letterSpacing = (-2).sp,
         maxLines = 1,
     )
 }
 
 @Composable
-private fun WeatherLine(state: WeatherState, showCityHint: Boolean, fontFamily: FontFamily?) {
+private fun WeatherLine(
+    state: WeatherState,
+    showCityHint: Boolean,
+    fontFamily: FontFamily?,
+    textAlign: TextAlign,
+) {
     val text = when {
         showCityHint -> "Set a city in settings"
         state is WeatherState.Loading -> "Checking weather"
@@ -705,10 +990,11 @@ private fun WeatherLine(state: WeatherState, showCityHint: Boolean, fontFamily: 
         else -> null
     }
     if (text != null) {
-        Text(
+        HomeText(
             text = text,
             fontFamily = fontFamily,
             fontSize = 14.sp,
+            textAlign = textAlign,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -802,14 +1088,33 @@ private fun SearchOverlay(
 @Composable
 private fun SettingsScreen(
     apps: List<AppEntry>,
+    appSets: List<AppSet>,
+    activeSet: AppSet,
+    onSelectSet: (String) -> Unit,
+    onCreateSet: (String) -> Unit,
+    onRenameSet: (AppSet, String) -> Unit,
+    onDeleteSet: (AppSet) -> Unit,
+    onUseDefaultWallpaperChange: (AppSet, Boolean) -> Unit,
     themePreference: ThemePreference,
     onThemeChange: (ThemePreference) -> Unit,
     clockOptions: ClockOptions,
     onClockOptionsChange: (ClockOptions) -> Unit,
     homeAppMonospace: Boolean,
     onHomeAppMonospaceChange: (Boolean) -> Unit,
+    homeAppRightAligned: Boolean,
+    onHomeAppRightAlignedChange: (Boolean) -> Unit,
+    showNotificationCounts: Boolean,
+    notificationAccessGranted: Boolean,
+    onShowNotificationCountsChange: (Boolean) -> Unit,
+    onRequestNotificationAccess: () -> Unit,
+    homeFontWeightLevel: Int,
+    onHomeFontWeightLevelChange: (Int) -> Unit,
+    homeTextStrokeLevel: Int,
+    onHomeTextStrokeLevelChange: (Int) -> Unit,
     homeAppSpacing: Int,
     onHomeAppSpacingChange: (Int) -> Unit,
+    homeListTopOffsetLevel: Int,
+    onHomeListTopOffsetLevelChange: (Int) -> Unit,
     wallpaperDimLevel: Int,
     onWallpaperDimLevelChange: (Int) -> Unit,
     onRenameApp: (AppEntry, String?) -> Unit,
@@ -818,11 +1123,9 @@ private fun SettingsScreen(
     onSwipeTargetChange: (HomeSwipe, SwipeTarget?) -> Unit,
     weatherEnabled: Boolean,
     weatherCity: String,
-    weatherUsesLocation: Boolean,
-    weatherLocationGranted: Boolean,
-    onRequestWeatherLocation: () -> Unit,
-    onWeatherUsesLocationChange: (Boolean) -> Unit,
     holdsHomeRole: Boolean,
+    scrollToSets: Boolean,
+    onScrollToSetsHandled: () -> Unit,
     onBack: () -> Unit,
     onWeatherEnabledChange: (Boolean) -> Unit,
     onWeatherCityChange: (String) -> Unit,
@@ -834,6 +1137,10 @@ private fun SettingsScreen(
         apps.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, AppEntry::displayName))
     }
     var appToRename by remember { mutableStateOf<AppEntry?>(null) }
+    var appSearchDestination by remember { mutableStateOf<Boolean?>(null) }
+    var setToRename by remember { mutableStateOf<AppSet?>(null) }
+    var setToDelete by remember { mutableStateOf<AppSet?>(null) }
+    var creatingSet by remember { mutableStateOf(false) }
     var swipeToEdit by remember { mutableStateOf<HomeSwipe?>(null) }
     val listState = rememberLazyListState()
     val reorder = remember(listState) { ShownAppReorder(listState) }
@@ -846,6 +1153,14 @@ private fun SettingsScreen(
     val displayedOrder = if (draggedKey == null) shownKeys else reorder.order
     val direction = LocalLayoutDirection.current
     val density = LocalDensity.current
+
+    LaunchedEffect(scrollToSets, holdsHomeRole) {
+        if (scrollToSets) {
+            val setsItemIndex = if (holdsHomeRole) 7 else 8
+            listState.animateScrollToItem(setsItemIndex)
+            onScrollToSetsHandled()
+        }
+    }
 
     LaunchedEffect(draggedKey, density) {
         if (draggedKey != null) {
@@ -959,29 +1274,11 @@ private fun SettingsScreen(
             item {
                 SettingsSection("clock") {
                     Text("Position", fontSize = 16.sp)
-                    Column(modifier = Modifier.fillMaxWidth().selectableGroup()) {
-                        ClockPosition.entries.chunked(3).forEach { positions ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                positions.forEach { position ->
-                                    FilterChip(
-                                        selected = clockOptions.position == position,
-                                        onClick = { onClockOptionsChange(clockOptions.copy(position = position)) },
-                                        modifier = Modifier.weight(1f),
-                                        label = {
-                                            Text(
-                                                text = position.label,
-                                                modifier = Modifier.fillMaxWidth(),
-                                                fontFamily = condensedSansFont,
-                                                textAlign = TextAlign.Center,
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    Text("Time format", fontSize = 16.sp)
+                    ClockPositionPicker(
+                        selected = clockOptions.position,
+                        onSelect = { onClockOptionsChange(clockOptions.copy(position = it)) },
+                    )
+                    Text("Time format", modifier = Modifier.padding(top = 16.dp), fontSize = 16.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !clockOptions.use24HourTime,
@@ -993,6 +1290,26 @@ private fun SettingsScreen(
                             onClick = { onClockOptionsChange(clockOptions.copy(use24HourTime = true)) },
                             label = { Text("24-hour", fontFamily = condensedSansFont) },
                         )
+                    }
+                    Text("Clock size", modifier = Modifier.padding(top = 16.dp), fontSize = 16.sp)
+                    Slider(
+                        value = clockOptions.sizeLevel.toFloat(),
+                        onValueChange = {
+                            onClockOptionsChange(clockOptions.copy(sizeLevel = it.roundToInt()))
+                        },
+                        valueRange = 0f..5f,
+                        steps = 4,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Clock size"
+                            stateDescription = "Level ${clockOptions.sizeLevel + 1} of 6"
+                        },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Small", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                        Text("Large", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                     }
                 }
             }
@@ -1006,31 +1323,15 @@ private fun SettingsScreen(
                         Text("Enable weather widget", modifier = Modifier.weight(1f), fontSize = 16.sp)
                         Switch(checked = weatherEnabled, onCheckedChange = onWeatherEnabledChange)
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Use current location", modifier = Modifier.weight(1f), fontSize = 16.sp)
-                        Switch(
-                            checked = weatherUsesLocation,
-                            enabled = weatherEnabled,
-                            onCheckedChange = onWeatherUsesLocationChange,
-                            modifier = Modifier.semantics { contentDescription = "Use current location" },
-                        )
-                    }
-                    if (!weatherUsesLocation) {
-                        OutlinedTextField(
-                            value = weatherCity,
-                            onValueChange = onWeatherCityChange,
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            enabled = weatherEnabled,
-                            label = { Text("City", fontFamily = condensedSansFont) },
-                            textStyle = LocalTextStyle.current,
-                            singleLine = true,
-                        )
-                    } else if (weatherEnabled && !weatherLocationGranted) {
-                        TextButton(onClick = onRequestWeatherLocation) { Text("Allow approximate location") }
-                    }
+                    OutlinedTextField(
+                        value = weatherCity,
+                        onValueChange = onWeatherCityChange,
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        enabled = weatherEnabled,
+                        label = { Text("City", fontFamily = condensedSansFont) },
+                        textStyle = LocalTextStyle.current,
+                        singleLine = true,
+                    )
                 }
             }
 
@@ -1058,27 +1359,7 @@ private fun SettingsScreen(
             }
 
             item {
-                SettingsSection("home app list") {
-                    Text("Spacing between apps", fontSize = 16.sp)
-                    Slider(
-                        value = homeAppSpacing.toFloat(),
-                        onValueChange = { onHomeAppSpacingChange(it.roundToInt()) },
-                        valueRange = 0f..24f,
-                        steps = 11,
-                        modifier = Modifier.fillMaxWidth()
-                            .semantics {
-                                contentDescription = "Spacing between apps"
-                                stateDescription = "Level ${homeAppSpacing / 2 + 1} of 13"
-                            },
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text("Compact", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-                        Text("Spacious", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-                    }
-                    HorizontalDivider()
+                SettingsSection("home list") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1090,6 +1371,125 @@ private fun SettingsScreen(
                             modifier = Modifier.semantics { contentDescription = "Use monospace font" },
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Alignment", modifier = Modifier.weight(1f), fontSize = 16.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !homeAppRightAligned,
+                                onClick = { onHomeAppRightAlignedChange(false) },
+                                label = { Text("Left", fontFamily = condensedSansFont) },
+                            )
+                            FilterChip(
+                                selected = homeAppRightAligned,
+                                onClick = { onHomeAppRightAlignedChange(true) },
+                                label = { Text("Right", fontFamily = condensedSansFont) },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Show notification counts", modifier = Modifier.weight(1f), fontSize = 16.sp)
+                        Switch(
+                            checked = showNotificationCounts,
+                            onCheckedChange = onShowNotificationCountsChange,
+                            modifier = Modifier.semantics { contentDescription = "Show notification counts" },
+                        )
+                    }
+                    if (showNotificationCounts && !notificationAccessGranted) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Notification access is required",
+                                modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                            )
+                            TextButton(onClick = onRequestNotificationAccess) { Text("Allow access") }
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                    val spacingLevel = homeAppSpacingSteps.indices.minBy { index ->
+                        abs(homeAppSpacingSteps[index] - homeAppSpacing)
+                    }
+                    Text("Spacing between apps", fontSize = 16.sp)
+                    Slider(
+                        value = spacingLevel.toFloat(),
+                        onValueChange = { level ->
+                            onHomeAppSpacingChange(homeAppSpacingSteps[level.roundToInt()])
+                        },
+                        valueRange = 0f..5f,
+                        steps = 4,
+                        modifier = Modifier.fillMaxWidth()
+                            .semantics {
+                                contentDescription = "Spacing between apps"
+                                stateDescription = "Level ${spacingLevel + 1} of 6"
+                            },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Compact", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                        Text("Spacious", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    }
+                    Text("Top offset", fontSize = 16.sp)
+                    Slider(
+                        value = homeListTopOffsetLevel.toFloat(),
+                        onValueChange = { onHomeListTopOffsetLevelChange(it.roundToInt()) },
+                        valueRange = 0f..5f,
+                        steps = 4,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Home list top offset"
+                            stateDescription = if (homeListTopOffsetLevel == 0) {
+                                "No offset"
+                            } else {
+                                "Level ${homeListTopOffsetLevel + 1} of 6"
+                            }
+                        },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("No offset", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                        Text("Large", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    }
+                    Text(
+                        "Font weight · ${homeFontWeightSteps[homeFontWeightLevel].first}",
+                        modifier = Modifier.padding(top = 10.dp),
+                        fontSize = 16.sp,
+                    )
+                    Slider(
+                        value = homeFontWeightLevel.toFloat(),
+                        onValueChange = { onHomeFontWeightLevelChange(it.roundToInt()) },
+                        valueRange = 0f..5f,
+                        steps = 4,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Home text font weight"
+                            stateDescription = homeFontWeightSteps[homeFontWeightLevel].first
+                        },
+                    )
+                    Text(
+                        "Text outline · ${homeTextStrokeLabels[homeTextStrokeLevel]}",
+                        fontSize = 16.sp,
+                    )
+                    Slider(
+                        value = homeTextStrokeLevel.toFloat(),
+                        onValueChange = { onHomeTextStrokeLevelChange(it.roundToInt()) },
+                        valueRange = 0f..6f,
+                        steps = 5,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Home text outline"
+                            stateDescription = homeTextStrokeLabels[homeTextStrokeLevel]
+                        },
+                    )
                 }
             }
 
@@ -1118,8 +1518,80 @@ private fun SettingsScreen(
             }
 
             item {
-                SettingsHeading("apps")
-                AppGroupHeading("shown")
+                SettingsSection("sets") {
+                    Text(
+                        "Each set has its own shown apps and order.",
+                        modifier = Modifier.padding(bottom = 10.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(modifier = Modifier.selectableGroup()) {
+                        appSets.forEach { set ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .selectable(
+                                        selected = set.id == activeSet.id,
+                                        role = Role.RadioButton,
+                                        onClick = { onSelectSet(set.id) },
+                                    )
+                                    .height(56.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = set.id == activeSet.id, onClick = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    set.name,
+                                    modifier = Modifier.weight(1f),
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!set.isDefault) {
+                                    IconButton(onClick = { setToRename = set }) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_edit),
+                                            contentDescription = "Rename ${set.name}",
+                                        )
+                                    }
+                                    IconButton(onClick = { setToDelete = set }) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_delete),
+                                            contentDescription = "Delete ${set.name}",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = { creatingSet = true },
+                        modifier = Modifier.align(Alignment.Start),
+                        contentPadding = PaddingValues(horizontal = 0.dp),
+                    ) { Text("Add set") }
+                    if (!activeSet.isDefault) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Use wallpaper from default set", modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = activeSet.usesDefaultWallpaper,
+                                onCheckedChange = { onUseDefaultWallpaperChange(activeSet, it) },
+                            )
+                        }
+                        if (!activeSet.usesDefaultWallpaper) {
+                            Text(
+                                "Wallpaper changes now apply only to ${activeSet.name}.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                SettingsAppsHeading(activeSet.name)
+                AppGroupHeading("shown", onSearch = { appSearchDestination = true })
             }
 
             if (shownApps.isEmpty()) {
@@ -1142,7 +1614,7 @@ private fun SettingsScreen(
 
             item {
                 Spacer(Modifier.height(20.dp))
-                AppGroupHeading("not shown")
+                AppGroupHeading("not shown", onSearch = { appSearchDestination = false })
             }
             if (notShown.isEmpty()) {
                 item {
@@ -1172,28 +1644,193 @@ private fun SettingsScreen(
             )
         }
 
+        appSearchDestination?.let { addToShown ->
+            AppGroupSearchDialog(
+                destination = if (addToShown) "shown" else "not shown",
+                apps = if (addToShown) notShown else shownApps,
+                onDismiss = { appSearchDestination = null },
+                onSelect = { app ->
+                    onFavoriteChange(app.key, addToShown)
+                    appSearchDestination = null
+                },
+            )
+        }
+
+        if (creatingSet) {
+            AppSetNameDialog(
+                title = "new set",
+                initialName = "",
+                action = "Create",
+                usedNames = appSets.map(AppSet::name).toSet(),
+                onDismiss = { creatingSet = false },
+                onSave = {
+                    onCreateSet(it)
+                    creatingSet = false
+                },
+            )
+        }
+        setToRename?.let { set ->
+            AppSetNameDialog(
+                title = "rename set",
+                initialName = set.name,
+                action = "Save",
+                usedNames = appSets.filterNot { it.id == set.id }.map(AppSet::name).toSet(),
+                onDismiss = { setToRename = null },
+                onSave = {
+                    onRenameSet(set, it)
+                    setToRename = null
+                },
+            )
+        }
+        setToDelete?.let { set ->
+            NimDialog(
+                title = "delete set",
+                onDismissRequest = { setToDelete = null },
+                actions = {
+                    TextButton(onClick = { setToDelete = null }) { Text("Cancel") }
+                    TextButton(onClick = {
+                        onDeleteSet(set)
+                        setToDelete = null
+                    }) { Text("Delete") }
+                },
+            ) {
+                Text("Delete ${set.name}? Its app layout and wallpaper will be removed.")
+            }
+        }
+
     }
 }
 
 private val condensedSansFont = FontFamily(Typeface.create("sans-serif-condensed", Typeface.NORMAL))
+private val homeAppSpacingSteps = listOf(0, 5, 10, 14, 19, 24)
+private val homeListTopOffsetSteps = listOf(0, 12, 24, 36, 48, 60)
 
 @Composable
-private fun AppGroupHeading(title: String) {
-    Text(
-        text = title,
+private fun ClockPositionPicker(
+    selected: ClockPosition,
+    onSelect: (ClockPosition) -> Unit,
+) {
+    val positions = ClockPosition.entries
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(152.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            .background(
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                RoundedCornerShape(14.dp),
+            )
+            .padding(6.dp)
+            .selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        positions.chunked(3).forEach { rowPositions ->
+            Row(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                rowPositions.forEach { position ->
+                    val isSelected = position == selected
+                    val cellShape = RoundedCornerShape(9.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .background(
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                shape = cellShape,
+                            )
+                            .border(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                                shape = cellShape,
+                            )
+                            .semantics {
+                                contentDescription = position.label
+                                stateDescription = if (isSelected) "Selected" else "Not selected"
+                            }
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(position) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Text(
+                                text = position.label,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                        RoundedCornerShape(50),
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppGroupHeading(title: String, onSearch: () -> Unit) {
+    Row(
         modifier = Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-            .semantics { heading() },
-        fontFamily = FontFamily.Monospace,
-        fontSize = 14.sp,
-    )
+            .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier.weight(1f).semantics { heading() },
+            fontFamily = FontFamily.Monospace,
+            fontSize = 14.sp,
+        )
+        IconButton(onClick = onSearch) {
+            Icon(
+                painter = painterResource(R.drawable.ic_search),
+                contentDescription = "Search $title apps",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
 private fun SettingsHeading(title: String) {
     Text(
         text = title,
+        modifier = Modifier.padding(bottom = 9.dp).semantics { heading() },
+        fontFamily = FontFamily.Monospace,
+        fontSize = 16.sp,
+        letterSpacing = 0.6.sp,
+    )
+}
+
+@Composable
+private fun SettingsAppsHeading(setName: String) {
+    Text(
+        text = buildAnnotatedString {
+            append("apps / ")
+            withStyle(SpanStyle(color = NimOrange)) { append(setName.lowercase()) }
+        },
         modifier = Modifier.padding(bottom = 9.dp).semantics { heading() },
         fontFamily = FontFamily.Monospace,
         fontSize = 16.sp,
@@ -1221,7 +1858,7 @@ private fun GestureSettingsScreen(
     onBack: () -> Unit,
     onSelect: (SwipeTarget?) -> Unit,
 ) {
-    var showActions by remember(swipe) { mutableStateOf(selectedTarget is SwipeTarget.Flashlight) }
+    var showActions by remember(swipe) { mutableStateOf(selectedTarget != null && selectedTarget !is SwipeTarget.App) }
     ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = condensedSansFont)) {
         Column(
             modifier = Modifier.fillMaxSize()
@@ -1259,8 +1896,9 @@ private fun GestureSettingsScreen(
             HorizontalDivider()
             if (showActions) {
                 Column(modifier = Modifier.selectableGroup()) {
-                    val flashlight = SwipeTarget.Flashlight
-                    GestureTargetRow(flashlight.label, selectedTarget == flashlight) { onSelect(flashlight) }
+                    SwipeTarget.actions.forEach { action ->
+                        GestureTargetRow(action.label, selectedTarget == action) { onSelect(action) }
+                    }
                 }
             } else {
                 LazyColumn(modifier = Modifier.weight(1f).selectableGroup()) {
@@ -1287,6 +1925,371 @@ private fun GestureTargetRow(label: String, selected: Boolean, onSelect: () -> U
         Text(label, fontSize = 16.sp)
     }
     HorizontalDivider()
+}
+
+@Composable
+private fun AppGroupSearchDialog(
+    destination: String,
+    apps: List<AppEntry>,
+    onDismiss: () -> Unit,
+    onSelect: (AppEntry) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val results = remember(query, apps) { FuzzySearch.search(query, apps) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun select(app: AppEntry) {
+        keyboard?.hide()
+        onSelect(app)
+    }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+        keyboard?.show()
+    }
+
+    NimDialog(
+        title = "apps / $destination",
+        onDismissRequest = {
+            keyboard?.hide()
+            onDismiss()
+        },
+        actions = {
+            TextButton(onClick = {
+                keyboard?.hide()
+                onDismiss()
+            }) { Text("Close") }
+        },
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                        results.firstOrNull()?.let(::select)
+                        true
+                    } else {
+                        false
+                    }
+                },
+            placeholder = { Text("Search apps") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(
+                onDone = { results.firstOrNull()?.let(::select) },
+            ),
+        )
+        when {
+            apps.isEmpty() -> Text(
+                if (destination == "shown") "All apps are already shown." else "No shown apps to move.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            query.isBlank() -> Text(
+                "Type an app name to search.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            results.isEmpty() -> Text(
+                "No matching apps.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            else -> LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                items(results, key = AppEntry::key) { app ->
+                    Text(
+                        app.displayName,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { select(app) }
+                            .padding(horizontal = 4.dp, vertical = 14.dp),
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppSetOverviewDialog(
+    sets: List<AppSet>,
+    selected: AppSet,
+    appsBySet: Map<String, List<AppEntry>>,
+    wallpapers: AppSetWallpapers,
+    onSelect: (AppSet) -> Unit,
+    onWallpaper: () -> Unit,
+    onManage: () -> Unit,
+    onUseDefaultWallpaperChange: (AppSet, Boolean) -> Unit,
+    onCreateSet: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    var creatingSet by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = sets.indexOfFirst { it.id == selected.id }.coerceAtLeast(0),
+    )
+    LaunchedEffect(selected.id, sets) {
+        val index = sets.indexOfFirst { it.id == selected.id }
+        if (index >= 0) listState.animateScrollToItem(index)
+    }
+    NimDialog(
+        title = "home sets",
+        onDismissRequest = onClose,
+        actions = {
+            TextButton(onClick = onClose) { Text("Close") }
+        },
+    ) {
+        LazyRow(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().height(310.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp, end = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(sets, key = AppSet::id) { set ->
+                AppSetPreviewCard(
+                    set = set,
+                    apps = appsBySet[set.id].orEmpty(),
+                    wallpaperFile = wallpapers.resolve(set),
+                    selected = set.id == selected.id,
+                    onClick = { onSelect(set) },
+                )
+            }
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SetOverviewActionButton(
+                        label = "Choose\nwallpaper",
+                        onClick = onWallpaper,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SetOverviewActionButton(
+                        label = "Edit sets",
+                        onClick = onManage,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SetOverviewActionButton(
+                        label = "New set",
+                        onClick = { creatingSet = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (!selected.isDefault) {
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().selectableGroup(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Wallpaper", modifier = Modifier.weight(1f), fontSize = 14.sp)
+                        WallpaperSourceOption(
+                            label = "Default",
+                            selected = selected.usesDefaultWallpaper,
+                            onClick = { onUseDefaultWallpaperChange(selected, true) },
+                        )
+                        WallpaperSourceOption(
+                            label = "Custom",
+                            selected = !selected.usesDefaultWallpaper,
+                            onClick = { onUseDefaultWallpaperChange(selected, false) },
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            "Swipe through previews, then tap a card to switch.",
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+        )
+    }
+    if (creatingSet) {
+        AppSetNameDialog(
+            title = "new set",
+            initialName = "",
+            action = "Create",
+            usedNames = sets.map(AppSet::name).toSet(),
+            onDismiss = { creatingSet = false },
+            onSave = {
+                onCreateSet(it)
+                creatingSet = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun WallpaperSourceOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 5.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Text(label, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun SetOverviewActionButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(60.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(11.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 6.dp),
+            fontSize = 13.sp,
+            lineHeight = 16.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+        )
+    }
+}
+
+@Composable
+private fun AppSetPreviewCard(
+    set: AppSet,
+    apps: List<AppEntry>,
+    wallpaperFile: java.io.File?,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current.applicationContext
+    val wallpaperStore = remember(context) { RecentWallpapers(context) }
+    val preview by produceState<android.graphics.Bitmap?>(null, wallpaperFile) {
+        value = wallpaperFile?.let { file ->
+            withContext(Dispatchers.IO) { runCatching { wallpaperStore.thumbnail(file) }.getOrNull() }
+        }
+    }
+    Surface(
+        modifier = Modifier
+            .width(190.dp)
+            .height(286.dp)
+            .graphicsLayer {
+                scaleX = if (selected) 1f else 0.93f
+                scaleY = if (selected) 1f else 0.93f
+                alpha = if (selected) 1f else 0.72f
+            }
+            .clickable(onClickLabel = "Switch to ${set.name}", onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            preview?.let { bitmap ->
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))
+            Column(
+                modifier = Modifier.fillMaxSize().padding(18.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    set.name.lowercase(),
+                    color = Color.White,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(20.dp))
+                apps.take(6).forEach { app ->
+                    Text(
+                        app.displayName,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 3.dp),
+                    )
+                }
+                if (apps.isEmpty()) {
+                    Text("No shown apps", color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                if (!set.isDefault && set.usesDefaultWallpaper) {
+                    Text("default wallpaper", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppSetNameDialog(
+    title: String,
+    initialName: String,
+    action: String,
+    usedNames: Set<String>,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    val normalized = name.trim()
+    val duplicate = usedNames.any { it.equals(normalized, ignoreCase = true) }
+    NimDialog(
+        title = title,
+        onDismissRequest = onDismiss,
+        actions = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(
+                onClick = { onSave(normalized) },
+                enabled = normalized.isNotBlank() && !duplicate,
+            ) { Text(action) }
+        },
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.take(30) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Set name") },
+            singleLine = true,
+            supportingText = if (duplicate) ({ Text("A set with this name already exists") }) else null,
+        )
+        if (initialName.isEmpty()) {
+            Text(
+                "The new set starts with a copy of your current app layout.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+            )
+        }
+    }
 }
 
 @Composable
