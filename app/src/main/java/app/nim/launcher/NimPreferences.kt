@@ -172,17 +172,86 @@ class NimPreferences(context: Context) {
     }
 
     internal fun removeAppSetData(setId: String) {
-        store.edit().remove("$KEY_HOME_APP_ORDER:$setId").apply()
+        val suffix = ":$setId"
+        store.edit().apply {
+            store.all.keys.filter { it.endsWith(suffix) }.forEach(::remove)
+            remove(profileMarker(setId))
+        }.apply()
     }
 
-    fun customName(appKey: String): String? = store.getString("app_name:$appKey", null)
+    internal fun setOptions(setId: String): SetOptions = SetOptions(
+        wallpaperDimLevel = intForSet(KEY_WALLPAPER_DIM_LEVEL, setId, 0).coerceIn(0, 5),
+        clockOptions = ClockOptions(
+            position = ClockPosition.entries.firstOrNull {
+                it.name == stringForSet(KEY_CLOCK_POSITION, setId, null)
+            } ?: ClockPosition.TopLeft,
+            use24HourTime = booleanForSet(KEY_CLOCK_24_HOUR, setId, true),
+            sizeLevel = intForSet(KEY_CLOCK_SIZE, setId, 3).coerceIn(0, 5),
+        ),
+        homeAppSpacing = intForSet(KEY_HOME_APP_SPACING, setId, 2).coerceIn(0, 24),
+        homeListTopOffsetLevel = intForSet(KEY_HOME_LIST_TOP_OFFSET, setId, 0).coerceIn(0, 5),
+        homeAppMonospace = booleanForSet(KEY_HOME_APP_MONOSPACE, setId, false),
+        homeAppRightAligned = booleanForSet(KEY_HOME_APP_RIGHT_ALIGNED, setId, false),
+        showNotificationCounts = booleanForSet(KEY_SHOW_NOTIFICATION_COUNTS, setId, false),
+        homeFontWeightLevel = intForSet(KEY_HOME_FONT_WEIGHT, setId, homeFontWeightLevel).coerceIn(0, 5),
+        homeTextStrokeLevel = intForSet(KEY_HOME_TEXT_STROKE, setId, 2).coerceIn(0, 6),
+        weatherEnabled = booleanForSet(KEY_WEATHER_ENABLED, setId, false),
+        weatherCity = stringForSet(KEY_WEATHER_CITY, setId, "").orEmpty(),
+    )
 
-    fun setCustomName(appKey: String, name: String?) {
-        store.edit().putString("app_name:$appKey", name).apply()
+    internal fun setOptions(setId: String, options: SetOptions) {
+        store.edit()
+            .putInt(scopedKey(KEY_WALLPAPER_DIM_LEVEL, setId), options.wallpaperDimLevel.coerceIn(0, 5))
+            .putString(scopedKey(KEY_CLOCK_POSITION, setId), options.clockOptions.position.name)
+            .putBoolean(scopedKey(KEY_CLOCK_24_HOUR, setId), options.clockOptions.use24HourTime)
+            .putInt(scopedKey(KEY_CLOCK_SIZE, setId), options.clockOptions.sizeLevel.coerceIn(0, 5))
+            .putInt(scopedKey(KEY_HOME_APP_SPACING, setId), options.homeAppSpacing.coerceIn(0, 24))
+            .putInt(scopedKey(KEY_HOME_LIST_TOP_OFFSET, setId), options.homeListTopOffsetLevel.coerceIn(0, 5))
+            .putBoolean(scopedKey(KEY_HOME_APP_MONOSPACE, setId), options.homeAppMonospace)
+            .putBoolean(scopedKey(KEY_HOME_APP_RIGHT_ALIGNED, setId), options.homeAppRightAligned)
+            .putBoolean(scopedKey(KEY_SHOW_NOTIFICATION_COUNTS, setId), options.showNotificationCounts)
+            .putInt(scopedKey(KEY_HOME_FONT_WEIGHT, setId), options.homeFontWeightLevel.coerceIn(0, 5))
+            .putBoolean(scopedKey(KEY_HOME_FONT_WEIGHT_REGULAR_SCALE, setId), true)
+            .putInt(scopedKey(KEY_HOME_TEXT_STROKE, setId), options.homeTextStrokeLevel.coerceIn(0, 6))
+            .putBoolean(scopedKey(KEY_WEATHER_ENABLED, setId), options.weatherEnabled)
+            .putString(scopedKey(KEY_WEATHER_CITY, setId), options.weatherCity)
+            .apply()
     }
 
-    internal fun swipeTargetKey(swipe: HomeSwipe): String? {
-        val preference = "swipe_app:${swipe.preferenceKey}"
+    internal fun ensureSetProfile(setId: String, appKeys: List<String>) {
+        if (setId == DEFAULT_APP_SET_ID || store.getBoolean(profileMarker(setId), false)) return
+        copySetProfile(DEFAULT_APP_SET_ID, setId, appKeys, copyAppOrder = false)
+    }
+
+    internal fun copySetProfile(
+        sourceSetId: String,
+        destinationSetId: String,
+        appKeys: List<String>,
+        copyAppOrder: Boolean = true,
+    ) {
+        setOptions(destinationSetId, setOptions(sourceSetId))
+        HomeSwipe.entries.forEach { swipe ->
+            val target = swipeTargetKey(swipe, sourceSetId) ?: NO_SWIPE_TARGET
+            store.edit().putString(scopedKey("swipe_app:${swipe.preferenceKey}", destinationSetId), target).apply()
+        }
+        appKeys.forEach { appKey ->
+            setCustomName(appKey, customName(appKey, sourceSetId), destinationSetId)
+        }
+        if (copyAppOrder) {
+            homeAppOrder(sourceSetId)?.let { setHomeAppOrder(destinationSetId, it) }
+        }
+        store.edit().putBoolean(profileMarker(destinationSetId), true).apply()
+    }
+
+    fun customName(appKey: String, setId: String = DEFAULT_APP_SET_ID): String? =
+        store.getString(appNameKey(appKey, setId), null)
+
+    fun setCustomName(appKey: String, name: String?, setId: String = DEFAULT_APP_SET_ID) {
+        store.edit().putString(appNameKey(appKey, setId), name).apply()
+    }
+
+    internal fun swipeTargetKey(swipe: HomeSwipe, setId: String = DEFAULT_APP_SET_ID): String? {
+        val preference = scopedKey("swipe_app:${swipe.preferenceKey}", setId)
         return when {
             store.contains(preference) -> store.getString(preference, null)
             swipe == HomeSwipe.Bottom -> SwipeTarget.OpenSearch.key
@@ -190,8 +259,33 @@ class NimPreferences(context: Context) {
         }
     }
 
-    internal fun setSwipeTarget(swipe: HomeSwipe, target: SwipeTarget?) {
-        store.edit().putString("swipe_app:${swipe.preferenceKey}", target?.key ?: NO_SWIPE_TARGET).apply()
+    internal fun setSwipeTarget(swipe: HomeSwipe, target: SwipeTarget?, setId: String = DEFAULT_APP_SET_ID) {
+        store.edit()
+            .putString(scopedKey("swipe_app:${swipe.preferenceKey}", setId), target?.key ?: NO_SWIPE_TARGET)
+            .apply()
+    }
+
+    private fun scopedKey(base: String, setId: String): String =
+        if (setId == DEFAULT_APP_SET_ID) base else "$base:$setId"
+
+    private fun profileMarker(setId: String): String = "set_profile:$setId"
+
+    private fun appNameKey(appKey: String, setId: String): String =
+        if (setId == DEFAULT_APP_SET_ID) "app_name:$appKey" else "app_name:$appKey:$setId"
+
+    private fun intForSet(base: String, setId: String, fallback: Int): Int {
+        val key = scopedKey(base, setId)
+        return if (store.contains(key)) store.getInt(key, fallback) else fallback
+    }
+
+    private fun booleanForSet(base: String, setId: String, fallback: Boolean): Boolean {
+        val key = scopedKey(base, setId)
+        return if (store.contains(key)) store.getBoolean(key, fallback) else fallback
+    }
+
+    private fun stringForSet(base: String, setId: String, fallback: String?): String? {
+        val key = scopedKey(base, setId)
+        return if (store.contains(key)) store.getString(key, fallback) else fallback
     }
 
     companion object {

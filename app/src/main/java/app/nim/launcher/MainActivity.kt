@@ -51,11 +51,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -189,7 +191,6 @@ class MainActivity : ComponentActivity() {
                     isForeground = isForeground,
                     onRequestHomeRole = ::requestHomeRole,
                     onWindowAppearanceChange = ::setWindowAppearance,
-                    onRenameApp = ::renameApp,
                     onToggleFlashlight = ::toggleFlashlight,
                 )
             }
@@ -204,7 +205,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isForeground = true
-        apps = AppCatalog.load(this).map { it.copy(customName = preferences.customName(it.key)) }
+        apps = AppCatalog.load(this)
         updateHomeRoleState()
     }
 
@@ -225,12 +226,6 @@ class MainActivity : ComponentActivity() {
                 return
             }.also { flashlight = it }
         controller.toggle()
-    }
-
-    private fun renameApp(app: AppEntry, customName: String?) {
-        val name = customName?.trim()?.takeIf { it.isNotEmpty() && it != app.label }
-        preferences.setCustomName(app.key, name)
-        apps = apps.map { if (it.key == app.key) it.copy(customName = name) else it }
     }
 
     private fun setWindowAppearance(showWallpaper: Boolean, background: Color, darkSystemIcons: Boolean) {
@@ -276,7 +271,6 @@ private fun NimApp(
     isForeground: Boolean,
     onRequestHomeRole: () -> Unit,
     onWindowAppearanceChange: (Boolean, Color, Boolean) -> Unit,
-    onRenameApp: (AppEntry, String?) -> Unit,
     onToggleFlashlight: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -297,6 +291,16 @@ private fun NimApp(
         mutableStateOf(preferences.activeAppSetId.takeIf { id -> appSets.any { it.id == id } } ?: DEFAULT_APP_SET_ID)
     }
     val activeSet = appSets.firstOrNull { it.id == activeSetId } ?: appSets.first()
+    val appKeys = remember(apps) { apps.map(AppEntry::key) }
+    remember(appSets, appKeys) {
+        appSets.filterNot(AppSet::isDefault).forEach { set ->
+            preferences.ensureSetProfile(set.id, appKeys)
+        }
+    }
+    var appNameRevision by remember { mutableStateOf(0) }
+    val activeApps = remember(apps, activeSetId, appNameRevision) {
+        apps.map { app -> app.copy(customName = preferences.customName(app.key, activeSetId)) }
+    }
     val scope = rememberCoroutineScope()
     val setWallpapers = remember(context) { AppSetWallpapers(context.applicationContext) }
     val wallpaperStore = remember(context) { RecentWallpapers(context.applicationContext) }
@@ -310,10 +314,10 @@ private fun NimApp(
     }
     val legacyFavorites = remember { preferences.favoriteKeys() }
     var savedHomeOrder by remember(activeSetId) { mutableStateOf(preferences.homeAppOrder(activeSetId)) }
-    val appsByKey = remember(apps) { apps.associateBy(AppEntry::key) }
-    val homeOrder = remember(apps, savedHomeOrder) {
+    val appsByKey = remember(activeApps) { activeApps.associateBy(AppEntry::key) }
+    val homeOrder = remember(activeApps, savedHomeOrder) {
         savedHomeOrder ?: if (activeSet.isDefault) {
-            apps.map(AppEntry::key).filter { it in legacyFavorites } + legacyFavorites.filterNot { it in appsByKey }
+            activeApps.map(AppEntry::key).filter { it in legacyFavorites } + legacyFavorites.filterNot { it in appsByKey }
         } else {
             emptyList()
         }
@@ -341,7 +345,10 @@ private fun NimApp(
 
     fun createSet(name: String) {
         val set = preferences.newAppSet(name)
-        preferences.setHomeAppOrder(set.id, homeOrder)
+        preferences.copySetProfile(DEFAULT_APP_SET_ID, set.id, appKeys)
+        val defaultOrder = preferences.homeAppOrder(DEFAULT_APP_SET_ID)
+            ?: apps.map(AppEntry::key).filter { it in legacyFavorites }
+        preferences.setHomeAppOrder(set.id, defaultOrder)
         appSets = appSets + set
         preferences.setAppSets(appSets)
         selectSet(set.id)
@@ -370,7 +377,7 @@ private fun NimApp(
         }
     }
 
-    val previewAppsBySet = remember(appSets, apps, activeSetId, homeOrder) {
+    val previewAppsBySet = remember(appSets, apps, activeSetId, homeOrder, appNameRevision) {
         appSets.associate { set ->
             val order = when {
                 set.id == activeSetId -> homeOrder
@@ -378,35 +385,35 @@ private fun NimApp(
                 set.isDefault -> apps.map(AppEntry::key).filter { it in legacyFavorites }
                 else -> emptyList()
             }
-            set.id to order.mapNotNull(appsByKey::get)
+            val namedApps = apps.associateBy(AppEntry::key).mapValues { (_, app) ->
+                app.copy(customName = preferences.customName(app.key, set.id))
+            }
+            set.id to order.mapNotNull(namedApps::get)
         }
     }
-    var swipeKeys by remember { mutableStateOf(HomeSwipe.entries.associateWith(preferences::swipeTargetKey)) }
-    val swipeTargets = remember(apps, swipeKeys) {
+    var swipeKeys by remember(activeSetId) {
+        mutableStateOf(HomeSwipe.entries.associateWith { preferences.swipeTargetKey(it, activeSetId) })
+    }
+    val swipeTargets = remember(activeApps, swipeKeys) {
         swipeKeys.mapNotNull { (swipe, key) ->
             val target = SwipeTarget.actions.firstOrNull { it.key == key }
-                ?: apps.firstOrNull { it.key == key }?.let { SwipeTarget.App(it) }
+                ?: activeApps.firstOrNull { it.key == key }?.let { SwipeTarget.App(it) }
             target?.let { swipe to it }
         }.toMap()
     }
-    var weatherEnabled by remember { mutableStateOf(preferences.weatherEnabled) }
-    var wallpaperDimLevel by remember { mutableStateOf(preferences.wallpaperDimLevel) }
-    var clockOptions by remember { mutableStateOf(preferences.clockOptions) }
-    var homeAppSpacing by remember { mutableStateOf(preferences.homeAppSpacing) }
-    var homeListTopOffsetLevel by remember { mutableStateOf(preferences.homeListTopOffsetLevel) }
-    var homeAppMonospace by remember { mutableStateOf(preferences.homeAppMonospace) }
-    var homeAppRightAligned by remember { mutableStateOf(preferences.homeAppRightAligned) }
-    var showNotificationCounts by remember { mutableStateOf(preferences.showNotificationCounts) }
+    var setOptions by remember(activeSetId) { mutableStateOf(preferences.setOptions(activeSetId)) }
+    fun updateSetOptions(update: (SetOptions) -> SetOptions) {
+        val updated = update(setOptions)
+        setOptions = updated
+        preferences.setOptions(activeSetId, updated)
+    }
     val notificationCounts by NimNotificationListenerService.counts.collectAsState()
     val notificationAccessGranted = remember(isForeground) {
         NimNotificationListenerService.hasAccess(context)
     }
-    var homeFontWeightLevel by remember { mutableStateOf(preferences.homeFontWeightLevel) }
-    var homeTextStrokeLevel by remember { mutableStateOf(preferences.homeTextStrokeLevel) }
-    var weatherCity by remember { mutableStateOf(preferences.weatherCity) }
     val weatherSource = when {
-        !weatherEnabled -> null
-        weatherCity.isNotBlank() -> WeatherSource.City(weatherCity.trim())
+        !setOptions.weatherEnabled -> null
+        setOptions.weatherCity.isNotBlank() -> WeatherSource.City(setOptions.weatherCity.trim())
         else -> null
     }
 
@@ -419,7 +426,7 @@ private fun NimApp(
 
     val showWallpaper = screen == NimScreen.Home && !searchOpen
     val windowBackground = if (showWallpaper) Color.Transparent else MaterialTheme.colorScheme.background
-    val homeTextColor = wallpaperTextColor(wallpaperDimLevel)
+    val homeTextColor = wallpaperTextColor(setOptions.wallpaperDimLevel)
     val darkSystemIcons = if (showWallpaper) homeTextColor == Color.Black else !isDark
     SideEffect {
         onWindowAppearanceChange(showWallpaper, windowBackground, darkSystemIcons)
@@ -442,7 +449,7 @@ private fun NimApp(
     ) {
         when {
             searchOpen -> SearchOverlay(
-                apps = apps,
+                apps = activeApps,
                 onClose = { searchOpen = false },
                 onLaunch = {
                     searchOpen = false
@@ -451,7 +458,7 @@ private fun NimApp(
             )
 
             screen == NimScreen.Settings -> SettingsScreen(
-                apps = apps,
+                apps = activeApps,
                 appSets = appSets,
                 activeSet = activeSet,
                 onSelectSet = ::selectSet,
@@ -474,76 +481,65 @@ private fun NimApp(
                 onScrollToSetsHandled = { scrollSettingsToSets = false },
                 themePreference = themePreference,
                 onThemeChange = onThemeChange,
-                clockOptions = clockOptions,
+                clockOptions = setOptions.clockOptions,
                 onClockOptionsChange = { options ->
-                    clockOptions = options
-                    preferences.clockOptions = options
+                    updateSetOptions { it.copy(clockOptions = options) }
                 },
-                homeAppMonospace = homeAppMonospace,
+                homeAppMonospace = setOptions.homeAppMonospace,
                 onHomeAppMonospaceChange = { enabled ->
-                    homeAppMonospace = enabled
-                    preferences.homeAppMonospace = enabled
+                    updateSetOptions { it.copy(homeAppMonospace = enabled) }
                 },
-                homeAppRightAligned = homeAppRightAligned,
+                homeAppRightAligned = setOptions.homeAppRightAligned,
                 onHomeAppRightAlignedChange = { rightAligned ->
-                    homeAppRightAligned = rightAligned
-                    preferences.homeAppRightAligned = rightAligned
+                    updateSetOptions { it.copy(homeAppRightAligned = rightAligned) }
                 },
-                showNotificationCounts = showNotificationCounts,
+                showNotificationCounts = setOptions.showNotificationCounts,
                 notificationAccessGranted = notificationAccessGranted,
                 onShowNotificationCountsChange = { enabled ->
-                    showNotificationCounts = enabled
-                    preferences.showNotificationCounts = enabled
+                    updateSetOptions { it.copy(showNotificationCounts = enabled) }
                     if (enabled && !notificationAccessGranted) requestNotificationAccess()
                 },
                 onRequestNotificationAccess = ::requestNotificationAccess,
-                homeFontWeightLevel = homeFontWeightLevel,
+                homeFontWeightLevel = setOptions.homeFontWeightLevel,
                 onHomeFontWeightLevelChange = { level ->
-                    homeFontWeightLevel = level
-                    preferences.homeFontWeightLevel = level
+                    updateSetOptions { it.copy(homeFontWeightLevel = level) }
                 },
-                homeTextStrokeLevel = homeTextStrokeLevel,
+                homeTextStrokeLevel = setOptions.homeTextStrokeLevel,
                 onHomeTextStrokeLevelChange = { level ->
-                    homeTextStrokeLevel = level
-                    preferences.homeTextStrokeLevel = level
+                    updateSetOptions { it.copy(homeTextStrokeLevel = level) }
                 },
-                homeAppSpacing = homeAppSpacing,
+                homeAppSpacing = setOptions.homeAppSpacing,
                 onHomeAppSpacingChange = { spacing ->
-                    if (homeAppSpacing != spacing) {
-                        homeAppSpacing = spacing
-                        preferences.homeAppSpacing = spacing
-                    }
+                    updateSetOptions { it.copy(homeAppSpacing = spacing) }
                 },
-                homeListTopOffsetLevel = homeListTopOffsetLevel,
+                homeListTopOffsetLevel = setOptions.homeListTopOffsetLevel,
                 onHomeListTopOffsetLevelChange = { level ->
-                    homeListTopOffsetLevel = level
-                    preferences.homeListTopOffsetLevel = level
+                    updateSetOptions { it.copy(homeListTopOffsetLevel = level) }
                 },
-                wallpaperDimLevel = wallpaperDimLevel,
+                wallpaperDimLevel = setOptions.wallpaperDimLevel,
                 onWallpaperDimLevelChange = { level ->
-                    if (wallpaperDimLevel != level) {
-                        wallpaperDimLevel = level
-                        preferences.wallpaperDimLevel = level
-                    }
+                    updateSetOptions { it.copy(wallpaperDimLevel = level) }
                 },
-                onRenameApp = onRenameApp,
+                onRenameApp = { app, customName ->
+                    val name = customName?.trim()?.takeIf { it.isNotEmpty() && it != app.label }
+                    preferences.setCustomName(app.key, name, activeSetId)
+                    appNameRevision++
+                },
                 shownApps = shownApps,
                 swipeTargets = swipeTargets,
                 onSwipeTargetChange = { swipe, target ->
                     swipeKeys = swipeKeys + (swipe to target?.key)
-                    preferences.setSwipeTarget(swipe, target)
+                    preferences.setSwipeTarget(swipe, target, activeSetId)
                 },
-                weatherEnabled = weatherEnabled,
-                weatherCity = weatherCity,
+                weatherEnabled = setOptions.weatherEnabled,
+                weatherCity = setOptions.weatherCity,
                 holdsHomeRole = holdsHomeRole,
                 onBack = { screen = NimScreen.Home },
                 onWeatherEnabledChange = { enabled ->
-                    weatherEnabled = enabled
-                    preferences.weatherEnabled = enabled
+                    updateSetOptions { it.copy(weatherEnabled = enabled) }
                 },
                 onWeatherCityChange = { city ->
-                    weatherCity = city
-                    preferences.weatherCity = city
+                    updateSetOptions { it.copy(weatherCity = city) }
                 },
                 onFavoriteChange = { key, selected ->
                     saveHomeOrder(if (selected) (homeOrder - key) + key else homeOrder - key)
@@ -557,8 +553,8 @@ private fun NimApp(
             else -> {
                 CompositionLocalProvider(
                     LocalViewConfiguration provides wallpaperViewConfiguration,
-                    LocalHomeFontWeight provides homeFontWeightSteps[homeFontWeightLevel].second,
-                    LocalHomeTextStrokeWidth provides homeTextStrokeWidths[homeTextStrokeLevel],
+                    LocalHomeFontWeight provides homeFontWeightSteps[setOptions.homeFontWeightLevel].second,
+                    LocalHomeTextStrokeWidth provides homeTextStrokeWidths[setOptions.homeTextStrokeLevel],
                     LocalHomeTextStrokeColor provides if (homeTextColor == Color.Black) Color.White else Color.Black,
                     LocalTextStyle provides LocalTextStyle.current.copy(
                         color = homeTextColor,
@@ -567,19 +563,19 @@ private fun NimApp(
                 ) {
                     HomeScreen(
                         favoriteApps = shownApps,
-                        useMonospace = homeAppMonospace,
-                        rightAligned = homeAppRightAligned,
-                        showNotificationCounts = showNotificationCounts && notificationAccessGranted,
+                        useMonospace = setOptions.homeAppMonospace,
+                        rightAligned = setOptions.homeAppRightAligned,
+                        showNotificationCounts = setOptions.showNotificationCounts && notificationAccessGranted,
                         notificationCounts = notificationCounts,
-                        homeAppSpacing = homeAppSpacing,
-                        homeListTopOffsetLevel = homeListTopOffsetLevel,
-                        wallpaperDimLevel = wallpaperDimLevel,
-                        clockOptions = clockOptions,
+                        homeAppSpacing = setOptions.homeAppSpacing,
+                        homeListTopOffsetLevel = setOptions.homeListTopOffsetLevel,
+                        wallpaperDimLevel = setOptions.wallpaperDimLevel,
+                        clockOptions = setOptions.clockOptions,
                         clockViewConfiguration = systemViewConfiguration,
                         swipeTargets = swipeTargets,
-                        weatherEnabled = weatherEnabled,
+                        weatherEnabled = setOptions.weatherEnabled,
                         weatherState = weatherState,
-                        showWeatherHint = weatherEnabled && weatherCity.isBlank(),
+                        showWeatherHint = setOptions.weatherEnabled && setOptions.weatherCity.isBlank(),
                         onOpenSettings = { screen = NimScreen.Settings },
                         onOpenSetOverview = { setsOpen = true },
                         onOpenWallpapers = { wallpapersOpen = true },
@@ -1085,6 +1081,7 @@ private fun SearchOverlay(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SettingsScreen(
     apps: List<AppEntry>,
@@ -1156,7 +1153,7 @@ private fun SettingsScreen(
 
     LaunchedEffect(scrollToSets, holdsHomeRole) {
         if (scrollToSets) {
-            val setsItemIndex = if (holdsHomeRole) 7 else 8
+            val setsItemIndex = if (holdsHomeRole) 2 else 3
             listState.animateScrollToItem(setsItemIndex)
             onScrollToSetsHandled()
         }
@@ -1259,6 +1256,12 @@ private fun SettingsScreen(
 
             item {
                 SettingsSection("theme") {
+                    Text(
+                        "Theme is shared by every set.",
+                        modifier = Modifier.padding(bottom = 8.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ThemePreference.entries.forEach { preference ->
                             FilterChip(
@@ -1268,6 +1271,102 @@ private fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            item {
+                SettingsSection("sets") {
+                    Text(
+                        "Sets are independent home profiles. Each set has its own clock, weather, wallpaper, home-list appearance, gestures, and apps.",
+                        modifier = Modifier.padding(bottom = 10.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(modifier = Modifier.selectableGroup()) {
+                        appSets.forEach { set ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .selectable(
+                                        selected = set.id == activeSet.id,
+                                        role = Role.RadioButton,
+                                        onClick = { onSelectSet(set.id) },
+                                    )
+                                    .height(56.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = set.id == activeSet.id, onClick = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    set.name,
+                                    modifier = Modifier.weight(1f),
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!set.isDefault) {
+                                    IconButton(onClick = { setToRename = set }) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_edit),
+                                            contentDescription = "Rename ${set.name}",
+                                        )
+                                    }
+                                    IconButton(onClick = { setToDelete = set }) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_delete),
+                                            contentDescription = "Delete ${set.name}",
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = { creatingSet = true },
+                        modifier = Modifier.align(Alignment.Start),
+                        contentPadding = PaddingValues(horizontal = 0.dp),
+                    ) { Text("Add set") }
+                    if (!activeSet.isDefault) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Use wallpaper from default set", modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = activeSet.usesDefaultWallpaper,
+                                onCheckedChange = { onUseDefaultWallpaperChange(activeSet, it) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!activeSet.isDefault) {
+                stickyHeader {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.background)
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "editing set / ",
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 18.sp,
+                        )
+                        Text(
+                            activeSet.name.lowercase(),
+                            fontFamily = FontFamily.Monospace,
+                            color = NimOrange,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(20.dp))
                 }
             }
 
@@ -1518,79 +1617,7 @@ private fun SettingsScreen(
             }
 
             item {
-                SettingsSection("sets") {
-                    Text(
-                        "Each set has its own shown apps and order.",
-                        modifier = Modifier.padding(bottom = 10.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Column(modifier = Modifier.selectableGroup()) {
-                        appSets.forEach { set ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .selectable(
-                                        selected = set.id == activeSet.id,
-                                        role = Role.RadioButton,
-                                        onClick = { onSelectSet(set.id) },
-                                    )
-                                    .height(56.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(selected = set.id == activeSet.id, onClick = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    set.name,
-                                    modifier = Modifier.weight(1f),
-                                    fontSize = 16.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (!set.isDefault) {
-                                    IconButton(onClick = { setToRename = set }) {
-                                        Icon(
-                                            painterResource(R.drawable.ic_edit),
-                                            contentDescription = "Rename ${set.name}",
-                                        )
-                                    }
-                                    IconButton(onClick = { setToDelete = set }) {
-                                        Icon(
-                                            painterResource(R.drawable.ic_delete),
-                                            contentDescription = "Delete ${set.name}",
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    TextButton(
-                        onClick = { creatingSet = true },
-                        modifier = Modifier.align(Alignment.Start),
-                        contentPadding = PaddingValues(horizontal = 0.dp),
-                    ) { Text("Add set") }
-                    if (!activeSet.isDefault) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Use wallpaper from default set", modifier = Modifier.weight(1f))
-                            Switch(
-                                checked = activeSet.usesDefaultWallpaper,
-                                onCheckedChange = { onUseDefaultWallpaperChange(activeSet, it) },
-                            )
-                        }
-                        if (!activeSet.usesDefaultWallpaper) {
-                            Text(
-                                "Wallpaper changes now apply only to ${activeSet.name}.",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp,
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                SettingsAppsHeading(activeSet.name)
+                SettingsHeading("apps")
                 AppGroupHeading("shown", onSearch = { appSearchDestination = true })
             }
 
@@ -1825,20 +1852,6 @@ private fun SettingsHeading(title: String) {
 }
 
 @Composable
-private fun SettingsAppsHeading(setName: String) {
-    Text(
-        text = buildAnnotatedString {
-            append("apps / ")
-            withStyle(SpanStyle(color = NimOrange)) { append(setName.lowercase()) }
-        },
-        modifier = Modifier.padding(bottom = 9.dp).semantics { heading() },
-        fontFamily = FontFamily.Monospace,
-        fontSize = 16.sp,
-        letterSpacing = 0.6.sp,
-    )
-}
-
-@Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
     SettingsHeading(title)
     Column(
@@ -2039,6 +2052,29 @@ private fun AppSetOverviewDialog(
         actions = {
             TextButton(onClick = onClose) { Text("Close") }
         },
+        headerActions = {
+            IconButton(onClick = onWallpaper) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_wallpaper),
+                    contentDescription = "Choose wallpaper",
+                    tint = if (!selected.isDefault && !selected.usesDefaultWallpaper) NimOrange else Color.White,
+                )
+            }
+            IconButton(onClick = onManage) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_edit),
+                    contentDescription = "Edit sets",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = { creatingSet = true }) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add),
+                    contentDescription = "New set",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
     ) {
         LazyRow(
             state = listState,
@@ -2056,55 +2092,26 @@ private fun AppSetOverviewDialog(
                 )
             }
         }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        if (!selected.isDefault) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(
+                        value = selected.usesDefaultWallpaper,
+                        role = Role.Checkbox,
+                        onValueChange = { onUseDefaultWallpaperChange(selected, it) },
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SetOverviewActionButton(
-                        label = "Choose\nwallpaper",
-                        onClick = onWallpaper,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SetOverviewActionButton(
-                        label = "Edit sets",
-                        onClick = onManage,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SetOverviewActionButton(
-                        label = "New set",
-                        onClick = { creatingSet = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (!selected.isDefault) {
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth().selectableGroup(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Wallpaper", modifier = Modifier.weight(1f), fontSize = 14.sp)
-                        WallpaperSourceOption(
-                            label = "Default",
-                            selected = selected.usesDefaultWallpaper,
-                            onClick = { onUseDefaultWallpaperChange(selected, true) },
-                        )
-                        WallpaperSourceOption(
-                            label = "Custom",
-                            selected = !selected.usesDefaultWallpaper,
-                            onClick = { onUseDefaultWallpaperChange(selected, false) },
-                        )
-                    }
-                }
+                Text(
+                    "Use default wallpaper",
+                    modifier = Modifier.weight(1f),
+                    fontSize = 14.sp,
+                )
+                Checkbox(
+                    checked = selected.usesDefaultWallpaper,
+                    onCheckedChange = null,
+                )
             }
         }
         Text(
@@ -2126,49 +2133,6 @@ private fun AppSetOverviewDialog(
                 onCreateSet(it)
                 creatingSet = false
             },
-        )
-    }
-}
-
-@Composable
-private fun WallpaperSourceOption(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 5.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Text(label, fontSize = 14.sp)
-    }
-}
-
-@Composable
-private fun SetOverviewActionButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .height(60.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(11.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 6.dp),
-            fontSize = 13.sp,
-            lineHeight = 16.sp,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
         )
     }
 }
