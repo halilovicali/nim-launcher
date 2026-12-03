@@ -56,6 +56,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -99,6 +101,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
@@ -117,8 +120,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -142,6 +145,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
@@ -273,13 +278,6 @@ private fun NimApp(
     onToggleFlashlight: () -> Unit,
 ) {
     val context = LocalContext.current
-    val systemViewConfiguration = LocalViewConfiguration.current
-    val wallpaperViewConfiguration = remember(systemViewConfiguration) {
-        object : ViewConfiguration by systemViewConfiguration {
-            override val longPressTimeoutMillis: Long
-                get() = maxOf(800L, systemViewConfiguration.longPressTimeoutMillis)
-        }
-    }
     var screen by rememberSaveable { mutableStateOf(NimScreen.Home) }
     var searchOpen by remember { mutableStateOf(false) }
     var wallpapersOpen by rememberSaveable { mutableStateOf(false) }
@@ -382,13 +380,6 @@ private fun NimApp(
         scope.launch(Dispatchers.IO) { setWallpapers.delete(set.id) }
     }
 
-    fun cycleSet(offset: Int) {
-        if (appSets.size < 2) return
-        val current = appSets.indexOfFirst { it.id == activeSetId }.coerceAtLeast(0)
-        val next = (current + offset).mod(appSets.size)
-        selectSet(appSets[next].id)
-    }
-
     fun setUseDefaultWallpaper(set: AppSet, useDefault: Boolean) {
         appSets = appSets.map {
             if (it.id == set.id) it.copy(usesDefaultWallpaper = useDefault) else it
@@ -478,6 +469,7 @@ private fun NimApp(
         when {
             searchOpen -> SearchOverlay(
                 apps = activeApps,
+                useMonospace = setOptions.homeAppMonospace,
                 onClose = { searchOpen = false },
                 onLaunch = {
                     searchOpen = false
@@ -528,6 +520,10 @@ private fun NimApp(
                 onHomeTextStrokeLevelChange = { level ->
                     updateSetOptions { it.copy(homeTextStrokeLevel = level) }
                 },
+                homeLetterSpacingLevel = setOptions.homeLetterSpacingLevel,
+                onHomeLetterSpacingLevelChange = { level ->
+                    updateSetOptions { it.copy(homeLetterSpacingLevel = level) }
+                },
                 homeAppSpacing = setOptions.homeAppSpacing,
                 onHomeAppSpacingChange = { spacing ->
                     updateSetOptions { it.copy(homeAppSpacing = spacing) }
@@ -540,6 +536,10 @@ private fun NimApp(
                 onWallpaperDimLevelChange = { level ->
                     updateSetOptions { it.copy(wallpaperDimLevel = level) }
                 },
+                previewWallpaperFile = setWallpapers.resolve(activeSet),
+                previewWeatherState = weatherState,
+                previewNotificationCounts = notificationCounts,
+                previewTextColor = homeTextColor,
                 onRenameApp = { app, customName ->
                     val name = customName?.trim()?.takeIf { it.isNotEmpty() && it != app.label }
                     preferences.setCustomName(app.key, name, activeSetId)
@@ -572,7 +572,6 @@ private fun NimApp(
 
             else -> {
                 CompositionLocalProvider(
-                    LocalViewConfiguration provides wallpaperViewConfiguration,
                     LocalHomeFontWeight provides homeFontWeightSteps[setOptions.homeFontWeightLevel].second,
                     LocalHomeTextStrokeWidth provides homeTextStrokeWidths[setOptions.homeTextStrokeLevel],
                     LocalHomeTextStrokeColor provides if (homeTextColor == Color.Black) Color.White else Color.Black,
@@ -587,18 +586,17 @@ private fun NimApp(
                         rightAligned = setOptions.homeAppRightAligned,
                         showNotificationCounts = setOptions.showNotificationCounts && notificationAccessGranted,
                         notificationCounts = notificationCounts,
+                        homeLetterSpacingLevel = setOptions.homeLetterSpacingLevel,
                         homeAppSpacing = setOptions.homeAppSpacing,
                         homeListTopOffsetLevel = setOptions.homeListTopOffsetLevel,
                         wallpaperDimLevel = setOptions.wallpaperDimLevel,
                         clockOptions = setOptions.clockOptions,
-                        clockViewConfiguration = systemViewConfiguration,
                         swipeTargets = swipeTargets,
                         weatherEnabled = setOptions.weatherEnabled,
                         weatherState = weatherState,
                         showWeatherHint = setOptions.weatherEnabled && setOptions.weatherCity.isBlank(),
                         onOpenSettings = { screen = NimScreen.Settings },
                         onOpenSetOverview = { setsOpen = true },
-                        onOpenWallpapers = { wallpapersOpen = true },
                         onLaunch = { AppCatalog.launch(context, it) },
                         onSwipeTarget = { target ->
                             when (target) {
@@ -606,8 +604,6 @@ private fun NimApp(
                                 SwipeTarget.OpenSearch -> searchOpen = true
                                 SwipeTarget.Flashlight -> onToggleFlashlight()
                                 SwipeTarget.OpenSetSwitcher -> setsOpen = true
-                                SwipeTarget.NextSet -> cycleSet(1)
-                                SwipeTarget.PreviousSet -> cycleSet(-1)
                                 is SwipeTarget.SystemAction -> runCatching {
                                     context.startActivity(Intent(target.intentAction))
                                 }.onFailure {
@@ -677,6 +673,13 @@ private val LocalHomeTextStrokeWidth = staticCompositionLocalOf { 0f }
 private val LocalHomeTextStrokeColor = staticCompositionLocalOf { Color.Black }
 
 @Composable
+private fun rememberHomeFontFamily(name: String, weight: FontWeight): FontFamily =
+    remember(name, weight) {
+        val base = Typeface.create(name, Typeface.NORMAL)
+        FontFamily(Typeface.create(base, weight.weight, false))
+    }
+
+@Composable
 private fun HomeText(
     text: String,
     modifier: Modifier = Modifier,
@@ -686,6 +689,7 @@ private fun HomeText(
     textAlign: TextAlign = TextAlign.Start,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    autoSize: TextAutoSize? = null,
 ) = HomeText(
     text = AnnotatedString(text),
     modifier = modifier,
@@ -695,6 +699,7 @@ private fun HomeText(
     textAlign = textAlign,
     maxLines = maxLines,
     overflow = overflow,
+    autoSize = autoSize,
 )
 
 @Composable
@@ -707,6 +712,7 @@ private fun HomeText(
     textAlign: TextAlign = TextAlign.Start,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    autoSize: TextAutoSize? = null,
 ) {
     val strokeWidth = with(LocalDensity.current) { LocalHomeTextStrokeWidth.current.dp.toPx() }
     val style = LocalTextStyle.current.merge(
@@ -719,28 +725,57 @@ private fun HomeText(
     )
     Box(
         modifier = modifier,
-        contentAlignment = if (textAlign == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = when (textAlign) {
+            TextAlign.Center -> Alignment.Center
+            TextAlign.End -> Alignment.CenterEnd
+            else -> Alignment.CenterStart
+        },
     ) {
         if (strokeWidth > 0f) {
+            val outlineStyle = style.copy(
+                color = LocalHomeTextStrokeColor.current,
+                drawStyle = Stroke(width = strokeWidth),
+                textAlign = textAlign,
+            )
+            if (autoSize != null) {
+                BasicText(
+                    text = text,
+                    modifier = Modifier.clearAndSetSemantics { },
+                    style = outlineStyle,
+                    softWrap = false,
+                    maxLines = maxLines,
+                    overflow = overflow,
+                    autoSize = autoSize,
+                )
+            } else {
+                Text(
+                    text = text,
+                    modifier = Modifier.clearAndSetSemantics { },
+                    style = outlineStyle,
+                    textAlign = textAlign,
+                    maxLines = maxLines,
+                    overflow = overflow,
+                )
+            }
+        }
+        if (autoSize != null) {
+            BasicText(
+                text = text,
+                style = style.copy(textAlign = textAlign),
+                softWrap = false,
+                maxLines = maxLines,
+                overflow = overflow,
+                autoSize = autoSize,
+            )
+        } else {
             Text(
                 text = text,
-                modifier = Modifier.clearAndSetSemantics { },
-                style = style.copy(
-                    color = LocalHomeTextStrokeColor.current,
-                    drawStyle = Stroke(width = strokeWidth),
-                ),
+                style = style,
                 textAlign = textAlign,
                 maxLines = maxLines,
                 overflow = overflow,
             )
         }
-        Text(
-            text = text,
-            style = style,
-            textAlign = textAlign,
-            maxLines = maxLines,
-            overflow = overflow,
-        )
     }
 }
 
@@ -752,24 +787,23 @@ private fun HomeScreen(
     rightAligned: Boolean,
     showNotificationCounts: Boolean,
     notificationCounts: Map<String, Int>,
+    homeLetterSpacingLevel: Int,
     homeAppSpacing: Int,
     homeListTopOffsetLevel: Int,
     wallpaperDimLevel: Int,
     clockOptions: ClockOptions,
-    clockViewConfiguration: ViewConfiguration,
     swipeTargets: Map<HomeSwipe, SwipeTarget>,
     weatherEnabled: Boolean,
     weatherState: WeatherState,
     showWeatherHint: Boolean,
     onOpenSettings: () -> Unit,
     onOpenSetOverview: () -> Unit,
-    onOpenWallpapers: () -> Unit,
     onLaunch: (AppEntry) -> Unit,
     onSwipeTarget: (SwipeTarget) -> Unit,
 ) {
-    val widgetFont = if (useMonospace) FontFamily.Monospace else null
-    val appFont = widgetFont ?: condensedSansFont
-    val openWallpapers by rememberUpdatedState(onOpenWallpapers)
+    val fontWeight = LocalHomeFontWeight.current
+    val widgetFont = if (useMonospace) rememberHomeFontFamily("monospace", fontWeight) else null
+    val appFont = widgetFont ?: rememberHomeFontFamily("sans-serif-condensed", fontWeight)
     val performSwipeTarget by rememberUpdatedState(onSwipeTarget)
     val hasFavorites = favoriteApps.isNotEmpty()
     var homeOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -839,18 +873,19 @@ private fun HomeScreen(
         }
         val clockAndWeather: @Composable () -> Unit = {
             Column(
-                modifier = Modifier.align(clockOptions.position.alignment),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = clockOptions.position.alignment,
             ) {
-                CompositionLocalProvider(LocalViewConfiguration provides clockViewConfiguration) {
-                    Clock(
-                        fontFamily = widgetFont,
-                        use24HourTime = clockOptions.use24HourTime,
-                        fontSize = clockSizeSteps[clockOptions.sizeLevel].sp,
-                        onLongPress = onOpenSettings,
-                        modifier = Modifier.onGloballyPositioned { clockBounds = it.boundsInRoot() },
-                    )
-                }
+                Clock(
+                    fontFamily = widgetFont,
+                    use24HourTime = clockOptions.use24HourTime,
+                    fontSize = clockSizeSteps[clockOptions.sizeLevel].sp,
+                    textAlign = widgetTextAlign,
+                    onLongPress = onOpenSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { clockBounds = it.boundsInRoot() },
+                )
                 if (weatherEnabled) {
                     Spacer(Modifier.height(8.dp))
                     WeatherLine(
@@ -914,13 +949,10 @@ private fun HomeScreen(
                             fontFamily = appFont,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .combinedClickable(
-                                    onClick = { onLaunch(app) },
-                                    onLongClickLabel = "Recent wallpapers",
-                                    onLongClick = onOpenWallpapers,
-                                )
+                                .clickable { onLaunch(app) }
                                 .padding(vertical = 13.dp),
                             fontSize = 22.sp,
+                            letterSpacing = homeLetterSpacingSteps[homeLetterSpacingLevel].sp,
                             textAlign = if (rightAligned) TextAlign.End else TextAlign.Start,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -956,6 +988,7 @@ private fun Clock(
     fontFamily: FontFamily?,
     use24HourTime: Boolean,
     fontSize: TextUnit,
+    textAlign: TextAlign,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -986,7 +1019,13 @@ private fun Clock(
         modifier = modifier.combinedClickable(onClick = {}, onLongClick = onLongPress),
         fontSize = fontSize,
         letterSpacing = (-2).sp,
+        textAlign = textAlign,
         maxLines = 1,
+        autoSize = TextAutoSize.StepBased(
+            minFontSize = 12.sp,
+            maxFontSize = fontSize,
+            stepSize = 1.sp,
+        ),
     )
 }
 
@@ -996,6 +1035,7 @@ private fun WeatherLine(
     showCityHint: Boolean,
     fontFamily: FontFamily?,
     textAlign: TextAlign,
+    fontSize: TextUnit = 14.sp,
 ) {
     val text = when {
         showCityHint -> "Set a city in settings"
@@ -1010,7 +1050,7 @@ private fun WeatherLine(
         HomeText(
             text = text,
             fontFamily = fontFamily,
-            fontSize = 14.sp,
+            fontSize = fontSize,
             textAlign = textAlign,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -1019,11 +1059,256 @@ private fun WeatherLine(
 }
 
 @Composable
+private fun SettingsHomePreview(
+    apps: List<AppEntry>,
+    wallpaperFile: java.io.File?,
+    wallpaperDimLevel: Int,
+    clockOptions: ClockOptions,
+    weatherEnabled: Boolean,
+    weatherState: WeatherState,
+    showWeatherHint: Boolean,
+    useMonospace: Boolean,
+    rightAligned: Boolean,
+    showNotificationCounts: Boolean,
+    notificationCounts: Map<String, Int>,
+    homeLetterSpacingLevel: Int,
+    homeAppSpacing: Int,
+    homeListTopOffsetLevel: Int,
+    homeFontWeightLevel: Int,
+    homeTextStrokeLevel: Int,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current.applicationContext
+    val wallpaperStore = remember(context) { RecentWallpapers(context) }
+    val wallpaper by produceState<android.graphics.Bitmap?>(null, wallpaperFile) {
+        value = wallpaperFile?.let { file ->
+            withContext(Dispatchers.IO) {
+                runCatching { wallpaperStore.preview(file) }.getOrNull()
+            }
+        }
+    }
+    val fontWeight = homeFontWeightSteps[homeFontWeightLevel].second
+    val widgetFont = if (useMonospace) rememberHomeFontFamily("monospace", fontWeight) else null
+    val appFont = widgetFont ?: rememberHomeFontFamily("sans-serif-condensed", fontWeight)
+    val textAlign = if (rightAligned) TextAlign.End else TextAlign.Start
+    val widgetTextAlign = when (clockOptions.position) {
+        ClockPosition.TopLeft, ClockPosition.BottomLeft -> TextAlign.Start
+        ClockPosition.TopCenter, ClockPosition.BottomCenter -> TextAlign.Center
+        ClockPosition.TopRight, ClockPosition.BottomRight -> TextAlign.End
+    }
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val root = LocalView.current.rootView
+    val screenWidth = with(density) {
+        if (root.width > 0) root.width.toDp() else configuration.screenWidthDp.dp
+    }
+    val screenHeight = with(density) {
+        if (root.height > 0) root.height.toDp() else configuration.screenHeightDp.dp
+    }
+    val systemInsets = ViewCompat.getRootWindowInsets(root)?.getInsets(
+        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+    )
+    val safeLeft = with(density) { (systemInsets?.left ?: 0).toDp() }
+    val safeTop = with(density) { (systemInsets?.top ?: 0).toDp() }
+    val safeRight = with(density) { (systemInsets?.right ?: 0).toDp() }
+    val safeBottom = with(density) { (systemInsets?.bottom ?: 0).toDp() }
+    val wallpaperScale = remember(context) { systemWallpaperScale(context.resources) }
+    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            now = LocalDateTime.now()
+            delay(1_000L)
+        }
+    }
+    val timeFormatter = remember(clockOptions.use24HourTime) {
+        DateTimeFormatter.ofPattern(if (clockOptions.use24HourTime) "HH:mm" else "h:mm")
+    }
+    val periodFormatter = remember { DateTimeFormatter.ofPattern("a") }
+
+    BoxWithConstraints(modifier = modifier, contentAlignment = Alignment.Center) {
+        val previewScale = minOf(
+            maxWidth.value / screenWidth.value.coerceAtLeast(1f),
+            maxHeight.value / screenHeight.value.coerceAtLeast(1f),
+        )
+        val previewWidth = screenWidth * previewScale
+        val previewHeight = screenHeight * previewScale
+        val clockSize = (clockSizeSteps[clockOptions.sizeLevel] * previewScale).sp
+        val previewTime = buildAnnotatedString {
+            append(now.format(timeFormatter))
+            if (!clockOptions.use24HourTime) {
+                append(' ')
+                withStyle(SpanStyle(fontSize = (20f * previewScale).sp, letterSpacing = 0.sp)) {
+                    append(now.format(periodFormatter))
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalHomeFontWeight provides homeFontWeightSteps[homeFontWeightLevel].second,
+            LocalHomeTextStrokeWidth provides homeTextStrokeWidths[homeTextStrokeLevel] * previewScale,
+            LocalHomeTextStrokeColor provides if (textColor.luminance() > 0.5f) Color.Black else Color.White,
+        ) {
+            val textStyle = LocalTextStyle.current
+            val lineHeight = textStyle.lineHeight
+            CompositionLocalProvider(
+                LocalTextStyle provides textStyle.copy(
+                    color = textColor,
+                    fontFamily = FontFamily.Default,
+                    lineHeight = if (lineHeight.isSp) lineHeight * previewScale else lineHeight,
+                ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(previewWidth, previewHeight)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black),
+                ) {
+                    wallpaper?.let {
+                        Image(
+                            bitmap = it.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                scaleX = wallpaperScale
+                                scaleY = wallpaperScale
+                            },
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = wallpaperDimLevel / 10f)),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                start = (safeLeft.value + 28f).dp * previewScale,
+                                top = (safeTop.value + 20f).dp * previewScale,
+                                end = (safeRight.value + 28f).dp * previewScale,
+                                bottom = (safeBottom.value + 20f).dp * previewScale,
+                            ),
+                    ) {
+                        val clockAndWeather: @Composable () -> Unit = {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = clockOptions.position.alignment,
+                            ) {
+                                HomeText(
+                                    text = previewTime,
+                                    fontFamily = widgetFont,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    fontSize = clockSize,
+                                    letterSpacing = (-2f * previewScale).sp,
+                                    textAlign = widgetTextAlign,
+                                    maxLines = 1,
+                                    autoSize = TextAutoSize.StepBased(
+                                        minFontSize = (12f * previewScale).sp,
+                                        maxFontSize = clockSize,
+                                        stepSize = 0.25.sp,
+                                    ),
+                                )
+                                if (weatherEnabled) {
+                                    Spacer(Modifier.height(8.dp * previewScale))
+                                    WeatherLine(
+                                        state = weatherState,
+                                        showCityHint = showWeatherHint,
+                                        fontFamily = widgetFont,
+                                        textAlign = widgetTextAlign,
+                                        fontSize = (14f * previewScale).sp,
+                                    )
+                                }
+                            }
+                        }
+                        if (!clockOptions.position.atBottom) {
+                            clockAndWeather()
+                            Spacer(
+                                Modifier.height(
+                                    (8 + homeListTopOffsetSteps[homeListTopOffsetLevel]).dp * previewScale,
+                                ),
+                            )
+                        } else if (homeListTopOffsetLevel > 0) {
+                            Spacer(
+                                Modifier.height(homeListTopOffsetSteps[homeListTopOffsetLevel].dp * previewScale),
+                            )
+                        }
+
+                        if (apps.isEmpty()) {
+                            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                HomeText(
+                                    text = "Long-press the clock to choose apps",
+                                    fontSize = (15f * previewScale).sp,
+                                )
+                            }
+                        } else {
+                            BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                val listState = rememberLazyListState()
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = maxHeight * 0.7f)
+                                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                        .drawWithContent {
+                                            drawContent()
+                                            if (listState.canScrollForward) {
+                                                val fadeHeight = (24.dp * previewScale).toPx().coerceAtMost(size.height)
+                                                val fadeStart = size.height - fadeHeight
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        colors = listOf(Color.Black, Color.Transparent),
+                                                        startY = fadeStart,
+                                                        endY = size.height,
+                                                    ),
+                                                    topLeft = Offset(0f, fadeStart),
+                                                    size = size.copy(height = fadeHeight),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            }
+                                        },
+                                    verticalArrangement = Arrangement.spacedBy(homeAppSpacing.dp * previewScale),
+                                    userScrollEnabled = false,
+                                ) {
+                                    items(apps, key = AppEntry::key) { app ->
+                                        HomeText(
+                                            text = notificationCounts[app.packageName]
+                                                ?.takeIf { showNotificationCounts && it > 0 }
+                                                ?.let { count -> "${app.displayName} ($count)" }
+                                                ?: app.displayName,
+                                            fontFamily = appFont,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 13.dp * previewScale),
+                                            fontSize = (22f * previewScale).sp,
+                                            letterSpacing = (
+                                                homeLetterSpacingSteps[homeLetterSpacingLevel] * previewScale
+                                            ).sp,
+                                            textAlign = textAlign,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (clockOptions.position.atBottom) clockAndWeather()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SearchOverlay(
     apps: List<AppEntry>,
+    useMonospace: Boolean,
     onClose: () -> Unit,
     onLaunch: (AppEntry) -> Unit,
 ) {
+    val fontFamily = if (useMonospace) FontFamily.Monospace else null
     var query by remember { mutableStateOf("") }
     val results = remember(query, apps) { FuzzySearch.search(query, apps) }
     val focusRequester = remember { FocusRequester() }
@@ -1073,12 +1358,13 @@ private fun SearchOverlay(
                             false
                         }
                     },
-                placeholder = { Text("Search apps") },
+                textStyle = LocalTextStyle.current.copy(fontFamily = fontFamily),
+                placeholder = { Text("Search apps", fontFamily = fontFamily) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { launchFirst() }),
             )
-            TextButton(onClick = closeSearch) { Text("close") }
+            TextButton(onClick = closeSearch) { Text("close", fontFamily = fontFamily) }
         }
         Spacer(Modifier.height(16.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1093,6 +1379,7 @@ private fun SearchOverlay(
                         }
                         .padding(vertical = 14.dp),
                     color = MaterialTheme.colorScheme.onBackground,
+                    fontFamily = fontFamily,
                     fontSize = 22.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1129,12 +1416,18 @@ private fun SettingsScreen(
     onHomeFontWeightLevelChange: (Int) -> Unit,
     homeTextStrokeLevel: Int,
     onHomeTextStrokeLevelChange: (Int) -> Unit,
+    homeLetterSpacingLevel: Int,
+    onHomeLetterSpacingLevelChange: (Int) -> Unit,
     homeAppSpacing: Int,
     onHomeAppSpacingChange: (Int) -> Unit,
     homeListTopOffsetLevel: Int,
     onHomeListTopOffsetLevelChange: (Int) -> Unit,
     wallpaperDimLevel: Int,
     onWallpaperDimLevelChange: (Int) -> Unit,
+    previewWallpaperFile: java.io.File?,
+    previewWeatherState: WeatherState,
+    previewNotificationCounts: Map<String, Int>,
+    previewTextColor: Color,
     onRenameApp: (AppEntry, String?) -> Unit,
     shownApps: List<AppEntry>,
     swipeTargets: Map<HomeSwipe, SwipeTarget>,
@@ -1160,6 +1453,7 @@ private fun SettingsScreen(
     var setToDelete by remember { mutableStateOf<AppSet?>(null) }
     var creatingSet by remember { mutableStateOf(false) }
     var swipeToEdit by remember { mutableStateOf<HomeSwipe?>(null) }
+    var showLivePreview by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val reorder = remember(listState) { ShownAppReorder(listState) }
     val shownByKey = remember(shownApps) { shownApps.associateBy(AppEntry::key) }
@@ -1174,7 +1468,7 @@ private fun SettingsScreen(
 
     LaunchedEffect(scrollToSets, holdsHomeRole) {
         if (scrollToSets) {
-            val setsItemIndex = if (holdsHomeRole) 2 else 3
+            val setsItemIndex = if (holdsHomeRole) 1 else 2
             listState.animateScrollToItem(setsItemIndex)
             onScrollToSetsHandled()
         }
@@ -1206,14 +1500,64 @@ private fun SettingsScreen(
     }
 
     ProvideTextStyle(LocalTextStyle.current.copy(fontFamily = condensedSansFont)) {
-        LazyColumn(
-            state = listState,
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 20.dp)
-                .pointerInput(direction) {
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
+            val livePreviewHeight = maxHeight * 0.36f
+            Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "settings",
+                        modifier = Modifier.weight(1f),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 28.sp,
+                    )
+                    IconButton(onClick = { showLivePreview = !showLivePreview }) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_visibility),
+                            contentDescription = if (showLivePreview) "Hide live preview" else "Show live preview",
+                            tint = if (showLivePreview) NimOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = onBack) { Text("back", fontFamily = condensedSansFont) }
+                }
+                if (showLivePreview) {
+                    SettingsHomePreview(
+                        apps = shownApps,
+                        wallpaperFile = previewWallpaperFile,
+                        wallpaperDimLevel = wallpaperDimLevel,
+                        clockOptions = clockOptions,
+                        weatherEnabled = weatherEnabled,
+                        weatherState = previewWeatherState,
+                        showWeatherHint = weatherEnabled && weatherCity.isBlank(),
+                        useMonospace = homeAppMonospace,
+                        rightAligned = homeAppRightAligned,
+                        showNotificationCounts = showNotificationCounts && notificationAccessGranted,
+                        notificationCounts = previewNotificationCounts,
+                        homeAppSpacing = homeAppSpacing,
+                        homeListTopOffsetLevel = homeListTopOffsetLevel,
+                        homeFontWeightLevel = homeFontWeightLevel,
+                        homeTextStrokeLevel = homeTextStrokeLevel,
+                        homeLetterSpacingLevel = homeLetterSpacingLevel,
+                        textColor = previewTextColor,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(livePreviewHeight)
+                            .padding(bottom = 12.dp),
+                    )
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .pointerInput(direction) {
                     val handleWidth = 48.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(pass = PointerEventPass.Initial)
@@ -1246,22 +1590,8 @@ private fun SettingsScreen(
                             reorder.stop()
                         }
                     }
-                },
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        },
                 ) {
-                    Text(
-                        text = "settings",
-                        modifier = Modifier.weight(1f),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 28.sp,
-                    )
-                    TextButton(onClick = onBack) { Text("back", fontFamily = condensedSansFont) }
-                }
-            }
 
             if (!holdsHomeRole) {
                 item {
@@ -1479,7 +1809,7 @@ private fun SettingsScreen(
             }
 
             item {
-                SettingsSection("home list") {
+                SettingsSection("text") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1491,6 +1821,58 @@ private fun SettingsScreen(
                             modifier = Modifier.semantics { contentDescription = "Use monospace font" },
                         )
                     }
+                    Text("Spacing between letters", fontSize = 16.sp)
+                    Slider(
+                        value = homeLetterSpacingLevel.toFloat(),
+                        onValueChange = { onHomeLetterSpacingLevelChange(it.roundToInt()) },
+                        valueRange = 0f..5f,
+                        steps = 4,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Spacing between letters"
+                            stateDescription = "Level ${homeLetterSpacingLevel + 1} of 6"
+                        },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Compact", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                        Text("Spacious", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+                    }
+                    Text(
+                        "Font weight · ${homeFontWeightSteps[homeFontWeightLevel].first}",
+                        modifier = Modifier.padding(top = 10.dp),
+                        fontSize = 16.sp,
+                    )
+                    Slider(
+                        value = homeFontWeightLevel.toFloat(),
+                        onValueChange = { onHomeFontWeightLevelChange(it.roundToInt()) },
+                        valueRange = 0f..5f,
+                        steps = 4,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Home text font weight"
+                            stateDescription = homeFontWeightSteps[homeFontWeightLevel].first
+                        },
+                    )
+                    Text(
+                        "Text outline · ${homeTextStrokeLabels[homeTextStrokeLevel]}",
+                        fontSize = 16.sp,
+                    )
+                    Slider(
+                        value = homeTextStrokeLevel.toFloat(),
+                        onValueChange = { onHomeTextStrokeLevelChange(it.roundToInt()) },
+                        valueRange = 0f..6f,
+                        steps = 5,
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "Home text outline"
+                            stateDescription = homeTextStrokeLabels[homeTextStrokeLevel]
+                        },
+                    )
+                }
+            }
+
+            item {
+                SettingsSection("home list") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1581,35 +1963,6 @@ private fun SettingsScreen(
                         Text("No offset", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                         Text("Large", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
                     }
-                    Text(
-                        "Font weight · ${homeFontWeightSteps[homeFontWeightLevel].first}",
-                        modifier = Modifier.padding(top = 10.dp),
-                        fontSize = 16.sp,
-                    )
-                    Slider(
-                        value = homeFontWeightLevel.toFloat(),
-                        onValueChange = { onHomeFontWeightLevelChange(it.roundToInt()) },
-                        valueRange = 0f..5f,
-                        steps = 4,
-                        modifier = Modifier.fillMaxWidth().semantics {
-                            contentDescription = "Home text font weight"
-                            stateDescription = homeFontWeightSteps[homeFontWeightLevel].first
-                        },
-                    )
-                    Text(
-                        "Text outline · ${homeTextStrokeLabels[homeTextStrokeLevel]}",
-                        fontSize = 16.sp,
-                    )
-                    Slider(
-                        value = homeTextStrokeLevel.toFloat(),
-                        onValueChange = { onHomeTextStrokeLevelChange(it.roundToInt()) },
-                        valueRange = 0f..6f,
-                        steps = 5,
-                        modifier = Modifier.fillMaxWidth().semantics {
-                            contentDescription = "Home text outline"
-                            stateDescription = homeTextStrokeLabels[homeTextStrokeLevel]
-                        },
-                    )
                 }
             }
 
@@ -1679,7 +2032,8 @@ private fun SettingsScreen(
             }
 
             item { Spacer(Modifier.height(32.dp)) }
-        }
+                }
+            }
 
         appToRename?.let { app ->
             RenameAppDialog(
@@ -1745,11 +2099,12 @@ private fun SettingsScreen(
                 Text("Delete ${set.name}? Its app layout and wallpaper will be removed.")
             }
         }
-
+        }
     }
 }
 
 private val condensedSansFont = FontFamily(Typeface.create("sans-serif-condensed", Typeface.NORMAL))
+private val homeLetterSpacingSteps = listOf(-1f, -0.5f, 0f, 2f, 4f, 7f)
 private val homeAppSpacingSteps = listOf(0, 5, 10, 14, 19, 24)
 private val homeListTopOffsetSteps = listOf(0, 12, 24, 36, 48, 60)
 

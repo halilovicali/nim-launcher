@@ -62,16 +62,6 @@ internal sealed interface SwipeTarget {
         override val label = "Open set switcher"
     }
 
-    data object NextSet : SwipeTarget {
-        override val key = "action:next_set"
-        override val label = "Next set"
-    }
-
-    data object PreviousSet : SwipeTarget {
-        override val key = "action:previous_set"
-        override val label = "Previous set"
-    }
-
     companion object {
         val actions: List<SwipeTarget> = listOf(
             OpenSearch,
@@ -81,8 +71,6 @@ internal sealed interface SwipeTarget {
             SetTimer,
             ShowAlarms,
             OpenSetSwitcher,
-            NextSet,
-            PreviousSet,
         )
     }
 }

@@ -69,6 +69,8 @@ internal class RecentWallpapers(private val context: Context) {
 
     fun thumbnail(photo: File): Bitmap = decode(ImageDecoder.createSource(photo), 400)
 
+    fun preview(photo: File): Bitmap = decode(ImageDecoder.createSource(photo), 2400)
+
     private fun decode(source: ImageDecoder.Source, maxSide: Int): Bitmap =
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE

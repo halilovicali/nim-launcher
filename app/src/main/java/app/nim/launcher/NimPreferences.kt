@@ -188,6 +188,7 @@ class NimPreferences(context: Context) {
             use24HourTime = booleanForSet(KEY_CLOCK_24_HOUR, setId, true),
             sizeLevel = intForSet(KEY_CLOCK_SIZE, setId, 3).coerceIn(0, 5),
         ),
+        homeLetterSpacingLevel = intForSet(KEY_HOME_LETTER_SPACING, setId, 2).coerceIn(0, 5),
         homeAppSpacing = intForSet(KEY_HOME_APP_SPACING, setId, 2).coerceIn(0, 24),
         homeListTopOffsetLevel = intForSet(KEY_HOME_LIST_TOP_OFFSET, setId, 0).coerceIn(0, 5),
         homeAppMonospace = booleanForSet(KEY_HOME_APP_MONOSPACE, setId, false),
@@ -205,6 +206,7 @@ class NimPreferences(context: Context) {
             .putString(scopedKey(KEY_CLOCK_POSITION, setId), options.clockOptions.position.name)
             .putBoolean(scopedKey(KEY_CLOCK_24_HOUR, setId), options.clockOptions.use24HourTime)
             .putInt(scopedKey(KEY_CLOCK_SIZE, setId), options.clockOptions.sizeLevel.coerceIn(0, 5))
+            .putInt(scopedKey(KEY_HOME_LETTER_SPACING, setId), options.homeLetterSpacingLevel.coerceIn(0, 5))
             .putInt(scopedKey(KEY_HOME_APP_SPACING, setId), options.homeAppSpacing.coerceIn(0, 24))
             .putInt(scopedKey(KEY_HOME_LIST_TOP_OFFSET, setId), options.homeListTopOffsetLevel.coerceIn(0, 5))
             .putBoolean(scopedKey(KEY_HOME_APP_MONOSPACE, setId), options.homeAppMonospace)
@@ -299,6 +301,7 @@ class NimPreferences(context: Context) {
         private const val KEY_HOME_FONT_WEIGHT = "home_font_weight"
         private const val KEY_HOME_FONT_WEIGHT_REGULAR_SCALE = "home_font_weight_regular_scale"
         private const val KEY_HOME_TEXT_STROKE = "home_text_stroke"
+        private const val KEY_HOME_LETTER_SPACING = "home_letter_spacing"
         private const val KEY_HOME_APP_SPACING = "home_app_spacing"
         private const val KEY_HOME_LIST_TOP_OFFSET = "home_list_top_offset"
         private const val KEY_WALLPAPER_DIM_LEVEL = "wallpaper_dim_level"
