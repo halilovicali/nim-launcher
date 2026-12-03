@@ -59,7 +59,7 @@
 
 - Create any number of named sets for different contexts, such as Default, Work, or Driving.
 - Every set has its own clock, weather and city, wallpaper and dimming, home-list appearance, notification visibility, gestures, app names, shown apps, and app order.
-- New sets begin as an independent copy of the Default profile.
+- New sets begin as an independent copy of the currently selected profile.
 - Add, rename, delete, and switch sets.
 - Select a set in Settings to edit its profile; the “editing set / …” label identifies which set the settings apply to. Theme remains shared across all sets.
 - Long-press blank space on Home to open a visual card-based set switcher.

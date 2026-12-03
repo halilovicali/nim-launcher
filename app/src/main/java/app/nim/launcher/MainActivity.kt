@@ -51,13 +51,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -344,14 +343,43 @@ private fun NimApp(
     }
 
     fun createSet(name: String) {
-        val set = preferences.newAppSet(name)
-        preferences.copySetProfile(DEFAULT_APP_SET_ID, set.id, appKeys)
-        val defaultOrder = preferences.homeAppOrder(DEFAULT_APP_SET_ID)
-            ?: apps.map(AppEntry::key).filter { it in legacyFavorites }
-        preferences.setHomeAppOrder(set.id, defaultOrder)
+        val sourceSet = activeSet
+        val inheritsDefaultWallpaper = sourceSet.isDefault || sourceSet.usesDefaultWallpaper
+        val set = preferences.newAppSet(name).copy(usesDefaultWallpaper = inheritsDefaultWallpaper)
+        preferences.copySetProfile(sourceSet.id, set.id, appKeys)
+        preferences.setHomeAppOrder(set.id, homeOrder)
         appSets = appSets + set
         preferences.setAppSets(appSets)
-        selectSet(set.id)
+        if (inheritsDefaultWallpaper) {
+            selectSet(set.id)
+        } else {
+            scope.launch {
+                val copied = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val source = setWallpapers.resolve(sourceSet)
+                            ?: error("Source wallpaper is unavailable")
+                        setWallpapers.save(set.id, source)
+                    }
+                }
+                if (copied.isFailure) {
+                    appSets = appSets.map {
+                        if (it.id == set.id) it.copy(usesDefaultWallpaper = true) else it
+                    }
+                    preferences.setAppSets(appSets)
+                    Toast.makeText(context, "Couldn’t copy the custom wallpaper", Toast.LENGTH_SHORT).show()
+                }
+                selectSet(set.id)
+            }
+        }
+    }
+
+    fun deleteSet(set: AppSet) {
+        if (set.isDefault) return
+        if (activeSetId == set.id) selectSet(DEFAULT_APP_SET_ID)
+        appSets = appSets.filterNot { it.id == set.id }
+        preferences.setAppSets(appSets)
+        preferences.removeAppSetData(set.id)
+        scope.launch(Dispatchers.IO) { setWallpapers.delete(set.id) }
     }
 
     fun cycleSet(offset: Int) {
@@ -467,15 +495,7 @@ private fun NimApp(
                     appSets = appSets.map { if (it.id == set.id) it.copy(name = name.trim()) else it }
                     preferences.setAppSets(appSets)
                 },
-                onDeleteSet = { set ->
-                    if (!set.isDefault) {
-                        if (activeSetId == set.id) selectSet(DEFAULT_APP_SET_ID)
-                        appSets = appSets.filterNot { it.id == set.id }
-                        preferences.setAppSets(appSets)
-                        preferences.removeAppSetData(set.id)
-                        scope.launch(Dispatchers.IO) { setWallpapers.delete(set.id) }
-                    }
-                },
+                onDeleteSet = ::deleteSet,
                 onUseDefaultWallpaperChange = ::setUseDefaultWallpaper,
                 scrollToSets = scrollSettingsToSets,
                 onScrollToSetsHandled = { scrollSettingsToSets = false },
@@ -632,6 +652,7 @@ private fun NimApp(
                         },
                         onUseDefaultWallpaperChange = ::setUseDefaultWallpaper,
                         onCreateSet = ::createSet,
+                        onDeleteSet = ::deleteSet,
                         onClose = { setsOpen = false },
                     )
                 }
@@ -2036,15 +2057,30 @@ private fun AppSetOverviewDialog(
     onManage: () -> Unit,
     onUseDefaultWallpaperChange: (AppSet, Boolean) -> Unit,
     onCreateSet: (String) -> Unit,
+    onDeleteSet: (AppSet) -> Unit,
     onClose: () -> Unit,
 ) {
     var creatingSet by remember { mutableStateOf(false) }
+    var setToDelete by remember { mutableStateOf<AppSet?>(null) }
+    var wallpaperMenuOpen by remember(selected.id) { mutableStateOf(false) }
+    var carouselPositioned by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = sets.indexOfFirst { it.id == selected.id }.coerceAtLeast(0),
     )
-    LaunchedEffect(selected.id, sets) {
+    LaunchedEffect(selected.id, sets, density) {
         val index = sets.indexOfFirst { it.id == selected.id }
-        if (index >= 0) listState.animateScrollToItem(index)
+        if (index >= 0) {
+            while (listState.layoutInfo.viewportSize.width == 0) withFrameNanos { }
+            val cardWidth = with(density) { 190.dp.roundToPx() }
+            val centerOffset = ((listState.layoutInfo.viewportSize.width - cardWidth) / 2).coerceAtLeast(0)
+            if (carouselPositioned) {
+                listState.animateScrollToItem(index, -centerOffset)
+            } else {
+                listState.scrollToItem(index, -centerOffset)
+                carouselPositioned = true
+            }
+        }
     }
     NimDialog(
         title = "home sets",
@@ -2053,7 +2089,9 @@ private fun AppSetOverviewDialog(
             TextButton(onClick = onClose) { Text("Close") }
         },
         headerActions = {
-            IconButton(onClick = onWallpaper) {
+            IconButton(onClick = {
+                if (selected.isDefault) onWallpaper() else wallpaperMenuOpen = true
+            }) {
                 Icon(
                     painter = painterResource(R.drawable.ic_wallpaper),
                     contentDescription = "Choose wallpaper",
@@ -2089,28 +2127,7 @@ private fun AppSetOverviewDialog(
                     wallpaperFile = wallpapers.resolve(set),
                     selected = set.id == selected.id,
                     onClick = { onSelect(set) },
-                )
-            }
-        }
-        if (!selected.isDefault) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .toggleable(
-                        value = selected.usesDefaultWallpaper,
-                        role = Role.Checkbox,
-                        onValueChange = { onUseDefaultWallpaperChange(selected, it) },
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Use default wallpaper",
-                    modifier = Modifier.weight(1f),
-                    fontSize = 14.sp,
-                )
-                Checkbox(
-                    checked = selected.usesDefaultWallpaper,
-                    onCheckedChange = null,
+                    onDelete = if (set.isDefault) null else ({ setToDelete = set }),
                 )
             }
         }
@@ -2135,6 +2152,72 @@ private fun AppSetOverviewDialog(
             },
         )
     }
+    if (wallpaperMenuOpen) {
+        NimDialog(
+            title = "${selected.name.lowercase()} / wallpaper",
+            onDismissRequest = { wallpaperMenuOpen = false },
+            actions = {
+                TextButton(onClick = { wallpaperMenuOpen = false }) { Text("Close") }
+            },
+        ) {
+            WallpaperMenuOption(
+                label = "Use default wallpaper",
+                selected = selected.usesDefaultWallpaper,
+                onClick = {
+                    onUseDefaultWallpaperChange(selected, true)
+                    wallpaperMenuOpen = false
+                },
+            )
+            WallpaperMenuOption(
+                label = "Choose custom wallpaper",
+                selected = !selected.usesDefaultWallpaper,
+                onClick = {
+                    wallpaperMenuOpen = false
+                    onWallpaper()
+                },
+            )
+        }
+    }
+    setToDelete?.let { set ->
+        NimDialog(
+            title = "delete set",
+            onDismissRequest = { setToDelete = null },
+            actions = {
+                TextButton(onClick = { setToDelete = null }) { Text("Cancel") }
+                TextButton(onClick = {
+                    onDeleteSet(set)
+                    setToDelete = null
+                }) { Text("Delete") }
+            },
+        ) {
+            Text("Delete ${set.name}? Its settings, app layout, and custom wallpaper will be removed.")
+        }
+    }
+}
+
+@Composable
+private fun WallpaperMenuOption(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = if (selected) "\u2713" else "",
+            modifier = Modifier.width(20.dp),
+            color = if (selected) NimOrange else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+        )
+        Text(label, fontSize = 16.sp)
+    }
 }
 
 @Composable
@@ -2144,6 +2227,7 @@ private fun AppSetPreviewCard(
     wallpaperFile: java.io.File?,
     selected: Boolean,
     onClick: () -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
     val context = LocalContext.current.applicationContext
     val wallpaperStore = remember(context) { RecentWallpapers(context) }
@@ -2209,6 +2293,29 @@ private fun AppSetPreviewCard(
                 Spacer(Modifier.weight(1f))
                 if (!set.isDefault && set.usesDefaultWallpaper) {
                     Text("default wallpaper", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                }
+            }
+            if (onDelete != null) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 10.dp, end = 12.dp)
+                        .size(40.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(Color.Black.copy(alpha = 0.68f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete),
+                            contentDescription = "Delete ${set.name}",
+                            modifier = Modifier.size(19.dp),
+                            tint = Color.White,
+                        )
+                    }
                 }
             }
         }
